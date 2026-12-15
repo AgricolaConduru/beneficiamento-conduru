@@ -76,7 +76,10 @@ main{padding:16px 16px 110px;max-width:720px;margin:0 auto}
 /* ---------- cartões de lote ---------- */
 .lista{display:flex;flex-direction:column;gap:10px}
 .cartao{background:var(--branco);border-radius:var(--raio);box-shadow:var(--sombra);padding:14px;text-align:left;width:100%;display:block}
-.cartao .linha1{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.cartao .linha1{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+/* 2.12.0: o código do lote nunca encolhe (antes o selo comprido cortava o final do código no celular) */
+.cartao .linha1 .codigo{flex:none;max-width:100%}
+.cartao .linha1 .selo{white-space:normal;text-align:center;min-width:0}
 .cartao .dados{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 10px;font-size:13px;color:var(--apagado)}
 .cartao .dados b{display:block;font-size:15px;color:var(--tinta)}
 .cartao .aviso{margin-top:10px;font-size:13px;font-weight:700;color:var(--alerta);background:var(--alerta-claro);border-radius:8px;padding:6px 10px}
@@ -85,6 +88,7 @@ main{padding:16px 16px 110px;max-width:720px;margin:0 auto}
 .s-SECANDO{background:var(--alerta-claro);color:var(--alerta)}
 .s-EMBALADO{background:var(--verde-claro);color:var(--verde)}
 .s-DESVIO{background:#e6e6e6;color:#555}
+.s-CANCELADO{background:var(--perigo-claro);color:var(--perigo)}
 .s-AGUARDANDO{background:#e3ecf7;color:#2c5583}
 
 .fab{position:fixed;right:16px;bottom:calc(78px + env(safe-area-inset-bottom,0px));z-index:25;background:var(--laranja);color:#fff;font-weight:800;
@@ -187,6 +191,10 @@ details.mais[open] summary::after{transform:rotate(-135deg)}
 .tabela th,.tabela td{padding:9px 10px;text-align:right;border-bottom:1px solid var(--linha)}
 .tabela th:first-child,.tabela td:first-child{text-align:left}
 .tabela th{font-size:12px;color:var(--apagado)}
+/* 2.12.0: códigos compridos quebram linha em vez de alargar a tela */
+.tabela td:first-child{overflow-wrap:anywhere}
+.grade dt{overflow-wrap:anywhere;min-width:0}
+#tela{overflow-x:hidden}
 .estq{background:var(--branco);border-radius:var(--raio);box-shadow:var(--sombra);padding:6px 14px;margin-bottom:18px}
 .estq .lin{padding:10px 0;border-bottom:1px solid var(--linha)}.estq .lin:last-child{border-bottom:0}
 .estq .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
@@ -3010,7 +3018,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
        ENVIAR  -> recebe alterações (só os campos alterados) e grava na planilha
        BUSCAR  -> devolve as tabelas atualizadas (inclui o que foi editado no notebook)
    ===================================================================== */
-const VERSAO = '2.11.0';
+const VERSAO = '2.12.0';
 const PFX = 'cc2:';
 
 /* ---------- esquema: colunas que o app grava (fórmulas da planilha ficam de fora) ---------- */
@@ -3060,6 +3068,15 @@ const ESQUEMA = {
   /* 2.9.0 — Sugestões de ajuste da equipe (base da rodada mensal de ajustes) */
   tblSugestoes: { chave:'SugestaoID', folha:'Sugestoes', campos:['SugestaoID','Data','Usuario','Aparelho','Versao','Tela','Tipo','Prioridade','Descricao','Situacao','Resposta','CriadoEm','AlteradoEm'],
     datas:['Data'], dh:['CriadoEm','AlteradoEm'], nums:[] },
+  /* 2.12.0 — Recebimento do cacau mole em levas: o lote chega aos poucos; cada leva tem hora e caixas; CacauMole do lote = soma das levas */
+  tblLevas: { chave:'ID', folha:'Levas', campos:['ID','LoteID','Lote','Leva','DataHora','Caixas','Usuario','Cancelada','Obs','CriadoEm','AlteradoEm'],
+    datas:[], dh:['CriadoEm','AlteradoEm'], dhl:['DataHora'], nums:['Leva','Caixas'] },
+  /* 2.12.0 — Lote cancelado (lançado por engano ou repetido): sai das telas; na tblLotes fica Desvio = SIM e a observação */
+  tblLotesCancelados: { chave:'ID', folha:'LotesCancelados', campos:['ID','LoteID','Lote','DataCancelamento','Motivo','Usuario','Desfeito','CriadoEm','AlteradoEm'],
+    datas:['DataCancelamento'], dh:['CriadoEm','AlteradoEm'], nums:[] },
+  /* 2.12.0 — Revisões do pedido de venda: cada edição vira uma linha (versão 2, 3...) com o resumo do que mudou */
+  tblPedidoRevisoes: { chave:'ID', folha:'PedidoRevisoes', campos:['ID','PedidoID','Revisao','DataHora','Usuario','Alteracoes','CriadoEm','AlteradoEm'],
+    datas:[], dh:['DataHora','CriadoEm','AlteradoEm'], nums:['Revisao'] },
   tblAcertoItens: { chave:'ID', folha:'AcertoItens', campos:['ID','AcertoID','PedidoID','Volume','Tipo','Kg','SaidaID','Obs','CriadoEm','AlteradoEm'],
     datas:[], dh:['CriadoEm','AlteradoEm'], nums:['Kg'] },
 };
@@ -3161,6 +3178,7 @@ function salvar(tabela, registro, alterados, ehNovo){
   nomes.forEach(c => { if (esq.campos.includes(c)) campos[c] = registro[c] ?? null; });
   campos[esq.chave] = registro[esq.chave] ?? registro.ID;
   Fila.adicionar(tabela, registro.ID, campos, ehNovo);
+  if (tabela === 'tblLotes' && !ehNovo && alterados.includes('Lote')) DB.t('tblLevas').filter(x => x.LoteID === registro.ID && x.Lote !== registro.Lote).forEach(x => salvar('tblLevas', { ...x, Lote:registro.Lote }, ['Lote'], false));
   if (!(alterados.length === 1 && alterados[0] === 'FichaURL')) { try { Ficha.marcar(Ficha.afetados(tabela, registro)); } catch (e) {} }
   atualizarSync();
   agendarEnvio();
@@ -3179,7 +3197,7 @@ const Lote = {
   seco(l){ const k = this.secoKg(l); return k == null ? null : k / 15; },
   rendimento(l){ const s = this.seco(l), e = this.esperado(l); return s == null || !e ? null : s / e; },
   status(l){
-    if (l.Desvio === 'SIM') return 'DESVIO';
+    if (l.Desvio === 'SIM') return this.cancelado(l) ? 'CANCELADO' : 'DESVIO';
     if (l.DataEmbalamento) return 'EMBALADO';
     if (l.DataFimSecagem) return 'AGUARDANDO PESAGEM';   /* retirado da barcaça, ainda sem pesar */
     if (l.DataInicioSecagem || l.Tipo === 'VB') return 'SECANDO';
@@ -3212,6 +3230,11 @@ const Lote = {
     let s = 1; while (usados.has(s)) s++;
     return pref + String(s).padStart(2, '0');
   },
+  /* 2.12.0: lote cancelado = Desvio SIM + linha ativa em tblLotesCancelados */
+  cancelamento: l => DB.t('tblLotesCancelados').find(x => x.LoteID === l.ID && x.Desfeito !== 'SIM') || null,
+  cancelado(l){ return l.Desvio === 'SIM' && !!this.cancelamento(l); },
+  podeCancelar(l){ return !l.DataEmbalamento && !DB.t('tblVolumes').some(v => v.LoteOrigem === l.Lote || v.Codigo === l.Lote) && !Carga.doLote(l.Lote)
+    && !DB.t('tblAnalises').some(a => a.Lote === l.Lote); },
   podeCorrigirCodigo: l => !l.DataEmbalamento && l.QtdSacos == null && l.EtiquetaImpressa !== 'SIM',
 };
 const variedadesDoTipo = tipo => DB.t('tblVariedades').filter(v => (v.UsoTipo || 'CF') === tipo).map(v => v.Variedade);
@@ -3468,6 +3491,9 @@ function aplicarDados(dados){
     if (nome === 'tblPedidos') linhas = linhas.filter(s => s.PedidoID);
     if (nome === 'tblAcertos' || nome === 'tblAcertoItens') linhas = linhas.filter(s => s.AcertoID);
     if (nome === 'tblSugestoes') linhas = linhas.filter(s => s.SugestaoID);
+    if (nome === 'tblLevas') linhas = linhas.filter(s => s.LoteID && s.Leva != null);
+    if (nome === 'tblLotesCancelados') linhas = linhas.filter(s => s.LoteID);
+    if (nome === 'tblPedidoRevisoes') linhas = linhas.filter(s => s.PedidoID && s.Revisao != null);
     if (nome === 'tblSecagemLocal') linhas = linhas.filter(s => s.Lote && s.Local);
     if (nome === 'tblUmidades') linhas = linhas.filter(s => s.Lote && s.Umidade != null);
     if (nome === 'tblCargasSecador') linhas = linhas.filter(s => s.CargaID);
@@ -3599,7 +3625,7 @@ function fecharFolha(viaHistorico){
   Nav.pilha = []; Nav.atual = null;
   $('#folha').dataset.tela = '';
   const f = $('#folha'); if (f.hidden) return;
-  f.classList.remove('aberta'); document.body.classList.remove('painel'); setTimeout(() => { f.hidden = true; $('#folhaCorpo').innerHTML = ''; }, 230);
+  f.classList.remove('aberta'); document.body.classList.remove('painel'); setTimeout(() => { if (f.classList.contains('aberta')) return; f.hidden = true; $('#folhaCorpo').innerHTML = ''; }, 230);   /* 2.12.0: não esconde se outra folha abriu logo em seguida */
   if (!viaHistorico && history.state && history.state.folha) history.back();
   if (folhaAoFechar) { const fn = folhaAoFechar; folhaAoFechar = null; fn(); }
   render();
@@ -3665,20 +3691,21 @@ function tabelaVolumes(lista){
 
 function telaLotes(){
   const todos = DB.t('tblLotes');
-  const contagem = { FERMENTANDO:0, SECANDO:0, 'AGUARDANDO PESAGEM':0, EMBALADO:0, DESVIO:0 };
+  const contagem = { FERMENTANDO:0, SECANDO:0, 'AGUARDANDO PESAGEM':0, EMBALADO:0, DESVIO:0, CANCELADO:0 };
   todos.forEach(l => contagem[Lote.status(l)]++);
-  const etapas = [['FERMENTANDO','Fermentando'],['SECANDO','Secando'],['AGUARDANDO PESAGEM','A pesar'],['EMBALADO','Embalados'],['TODOS','Todos']];
+  const etapas = [['FERMENTANDO','Fermentando'],['SECANDO','Secando'],['AGUARDANDO PESAGEM','A pesar'],['EMBALADO','Embalados'],['TODOS','Todos'], ...(contagem.CANCELADO ? [['CANCELADO','Cancelados']] : [])];
+  if (Estado.etapa === 'CANCELADO' && !contagem.CANCELADO) Estado.etapa = 'TODOS';
   const q = Estado.busca.trim().toUpperCase();
-  let lista = todos.filter(l => Estado.etapa === 'TODOS' || Lote.status(l) === Estado.etapa);
+  let lista = todos.filter(l => Estado.etapa === 'TODOS' ? Lote.status(l) !== 'CANCELADO' : Lote.status(l) === Estado.etapa);
   if (q) lista = lista.filter(l => (l.Lote || '').includes(q) || (l.Variedade || '').toUpperCase().includes(q));
   lista.sort((a, b) => (b.DataFinalQuebra || b.DataInicioColheita || '').localeCompare(a.DataFinalQuebra || a.DataInicioColheita || '') || (b.Lote||'').localeCompare(a.Lote||''));
   const lim = Estado.etapa === 'EMBALADO' || Estado.etapa === 'TODOS' ? 60 : 500;
   const vazioTxt = { FERMENTANDO:['Nenhum lote fermentando','Toque em “Novo lote” quando o cacau for quebrado.'],
     SECANDO:['Nenhum lote secando','Lotes aparecem aqui ao registrar o início da secagem.'],
     'AGUARDANDO PESAGEM':['Nenhum lote esperando pesagem','Lotes aparecem aqui ao registrar a retirada da barcaça.'],
-    EMBALADO:['Nenhum lote embalado','Lotes aparecem aqui ao registrar o embalamento.'], TODOS:['Nenhum lote ainda','Toque em “Novo lote” para começar.'] }[Estado.etapa];
+    EMBALADO:['Nenhum lote embalado','Lotes aparecem aqui ao registrar o embalamento.'], CANCELADO:['Nenhum lote cancelado',''], TODOS:['Nenhum lote ainda','Toque em “Novo lote” para começar.'] }[Estado.etapa];
   $('#tela').innerHTML = `
-    <div class="etapas" role="group" aria-label="Etapa">${etapas.map(([k, r]) => `<button data-etapa="${k}" aria-pressed="${Estado.etapa === k}">${r}<b>${k === 'TODOS' ? todos.length : contagem[k]}</b></button>`).join('')}</div>
+    <div class="etapas" role="group" aria-label="Etapa">${etapas.map(([k, r]) => `<button data-etapa="${k}" aria-pressed="${Estado.etapa === k}">${r}<b>${k === 'TODOS' ? todos.length - contagem.CANCELADO : contagem[k]}</b></button>`).join('')}</div>
     <input class="busca" type="text" id="busca" placeholder="Buscar por código ou variedade" value="${esc(Estado.busca)}" autocomplete="off">
     ${lista.length ? (largo() ? tabelaLotes(lista) : `<div class="lista">${lista.slice(0, lim).map(cartaoLote).join('')}</div>
       ${lista.length > lim ? `<p class="vazio">Mostrando ${lim} de ${lista.length}. Use a busca para encontrar outros.</p>` : ''}`)
@@ -3689,7 +3716,7 @@ function cartaoLote(l){
   const semID = String(l.ID).startsWith('SEMID:');
   const dias = st === 'FERMENTANDO' && l.DataFinalQuebra ? diasEntre(l.DataFinalQuebra, hojeISO()) : st === 'SECANDO' && l.DataInicioSecagem ? diasEntre(l.DataInicioSecagem, hojeISO()) : st === 'AGUARDANDO PESAGEM' ? diasEntre(l.DataFimSecagem, hojeISO()) : null;
   return `<button class="cartao" data-lote="${esc(l.ID)}">
-    <div class="linha1">${codigoHTML(l.Lote, pendenteDeEnvio(l.ID) ? 'prov' : '')}<span class="selo s-${st.split(' ')[0]}">${st === 'DESVIO' ? 'Desvio' : st.charAt(0) + st.slice(1).toLowerCase()}${dias != null ? ` · ${dias} d` : ''}</span></div>
+    <div class="linha1">${codigoHTML(l.Lote, pendenteDeEnvio(l.ID) ? 'prov' : '')}<span class="selo s-${st.split(' ')[0]}">${st === 'DESVIO' ? 'Desvio' : st === 'CANCELADO' ? 'Cancelado' : st.charAt(0) + st.slice(1).toLowerCase()}${dias != null ? ` · ${dias} d` : ''}</span></div>
     <div class="dados">
       <div>Variedade<b>${esc(l.Variedade || '—')}</b></div>
       <div>Caixas<b>${fmt(l.CacauMole)}</b></div>
@@ -3700,7 +3727,7 @@ function cartaoLote(l){
 }
 
 function telaResumo(){
-  const L = DB.t('tblLotes').filter(l => Lote.status(l) !== 'DESVIO');
+  const L = DB.t('tblLotes').filter(l => !['DESVIO', 'CANCELADO'].includes(Lote.status(l)));
   const por = st => L.filter(l => Lote.status(l) === st);
   const soma = (arr, f) => arr.reduce((s, l) => s + (f(l) || 0), 0);
   const ferm = por('FERMENTANDO'), sec = [...por('SECANDO'), ...por('AGUARDANDO PESAGEM')], apesar = por('AGUARDANDO PESAGEM'), emb = por('EMBALADO');
@@ -3733,23 +3760,25 @@ function telaResumo(){
 function resumoEstoque(){
   const cs = Est.comSaldo();
   if (!cs.length) return '<p class="vazio">Nenhum volume com saldo.</p>';
-  const disp = x => x.v.Guardado !== 'SIM';
+  const disp = x => Est.vendavel(x.v);
   const tot = cs.reduce((a, x) => a + x.s, 0), totD = cs.filter(disp).reduce((a, x) => a + x.s, 0);
+  const bal = cs.filter(x => x.v.BalancoMassa === 'SIM'), totB = bal.reduce((a, x) => a + x.s, 0);
   const ordem = classificacoes();
   const grupos = {};
-  cs.forEach(x => { const k = x.v.TipoClassificado || 'AGUARDANDO CLASSIFICAÇÃO'; const g = grupos[k] ||= { d:0, g:0, n:0 }; if (disp(x)) g.d += x.s; else g.g += x.s; g.n++; });
-  const chaves = Object.keys(grupos).sort((a, b) => ((ordem.indexOf(a) + 1) || 99) - ((ordem.indexOf(b) + 1) || 99));
+  cs.forEach(x => { const k = Est.grupo(x.v); const g = grupos[k] ||= { d:0, g:0, n:0 }; if (disp(x)) g.d += x.s; else g.g += x.s; g.n++; });
+  const chaves = Object.keys(grupos).sort((a, b) => ((ordem.indexOf(a) + 1) || (a === CLS_BALANCO ? 98 : 99)) - ((ordem.indexOf(b) + 1) || (b === CLS_BALANCO ? 98 : 99)));
   const maior = Math.max(...chaves.map(k => grupos[k].d + grupos[k].g));
   return `
     <div class="blocos">
       <div class="bloco"><div class="r">Disponível para venda</div><div class="n">${fmt(totD, 1)}</div><div class="x">@ · ${fmt(totD * 15, 0)} kg · ${cs.filter(disp).length} volumes</div></div>
-      <div class="bloco"><div class="r">Guardado</div><div class="n">${fmt(tot - totD, 1)}</div><div class="x">@ · ${cs.length - cs.filter(disp).length} volumes · total ${fmt(tot, 1)} @</div></div>
+      <div class="bloco"><div class="r">Guardado</div><div class="n">${fmt(tot - totD - totB, 1)}</div><div class="x">@ · ${cs.length - cs.filter(disp).length - bal.length} volumes · total ${fmt(tot, 1)} @</div></div>
+      ${bal.length ? `<div class="bloco"><div class="r">Para balanço de massa</div><div class="n">${fmt(totB, 1)}</div><div class="x">@ · ${bal.length} volume(s) · não vendável</div></div>` : ''}
     </div>
     <div class="estq">${chaves.map(k => { const g = grupos[k], t = g.d + g.g;
       return `<div class="lin" data-classe="${esc(k)}"><div class="top"><b>${esc(k)}</b><span>${fmt(t, 1)} @</span></div>
         <div class="trilho"><i style="width:${(g.d / maior * 100).toFixed(1)}%"></i><i class="g" style="width:${(g.g / maior * 100).toFixed(1)}%"></i></div>
-        <small>${g.n} volume${g.n > 1 ? 's' : ''} · ${fmt(t * 15, 0)} kg · ${fmtPct(t / tot)} do estoque${g.g ? ` · <b>${fmt(g.g, 1)} @ guardado</b>` : ''}</small></div>`; }).join('')}</div>
-    <p class="nota" style="margin:-8px 0 16px"><span style="display:inline-block;width:10px;height:10px;background:var(--verde);border-radius:2px"></span> disponível &nbsp; <span style="display:inline-block;width:10px;height:10px;background:var(--amarelo);border-radius:2px"></span> guardado · toque numa classificação para ver os volumes no Estoque.</p>
+        <small>${g.n} volume${g.n > 1 ? 's' : ''} · ${fmt(t * 15, 0)} kg · ${fmtPct(t / tot)} do estoque${k === CLS_BALANCO ? ' · <b>não vendável</b>' : g.g ? ` · <b>${fmt(g.g, 1)} @ guardado</b>` : ''}</small></div>`; }).join('')}</div>
+    <p class="nota" style="margin:-8px 0 16px"><span style="display:inline-block;width:10px;height:10px;background:var(--verde);border-radius:2px"></span> disponível &nbsp; <span style="display:inline-block;width:10px;height:10px;background:var(--amarelo);border-radius:2px"></span> guardado ou balanço de massa · toque numa classificação para ver os volumes no Estoque.</p>
 `;
 }
 
@@ -3810,7 +3839,9 @@ function formNovoLote(existente){
       <div class="campo"><label for="fColheita">Início da colheita</label><input type="date" id="fColheita" value="${esc(l.DataInicioColheita || hojeISO())}"></div>
       <div class="campo"><label for="fQuebra">Final da quebra</label><input type="date" id="fQuebra" value="${esc(l.DataFinalQuebra || hojeISO())}"></div>
     </div>
-    ${corrigindo ? '' : `<div class="campo"><label for="fCx">Cacau mole (caixas)</label><input type="text" inputmode="decimal" id="fCx" placeholder="Ex.: 12,5" autocomplete="off"><div class="ajuda">1 bombona = 0,5 caixa.</div></div>
+    ${corrigindo ? '' : `<div class="duas"><div class="campo"><label for="fCx">Cacau mole que chegou (caixas)</label><input type="text" inputmode="decimal" id="fCx" placeholder="Ex.: 12,5" autocomplete="off"></div>
+      <div class="campo"><label for="fLevaDH">Chegada</label><input type="datetime-local" id="fLevaDH" value="${agoraLocal()}"></div></div>
+    <p class="ajuda" style="margin:-8px 0 14px;color:var(--apagado);font-size:13px">1 bombona = 0,5 caixa. Se o lote chegar em várias levas, registre esta primeira e depois use “+ Leva” no lote: o app soma.</p>
     <div class="campo" id="campoBrix"><label for="fBrix">Grau Brix (°Brix)</label><input type="text" inputmode="decimal" id="fBrix" placeholder="Média das medições, ex.: 18,5" autocomplete="off"><div class="ajuda">Opcional. Só para CB e CF.</div></div>
     <div class="campo" id="campoSecVB" hidden><span class="rotulo">Secagem em secador?</span>${chips('secVB', ['SIM','NÃO'], 'NÃO')}<div class="ajuda">O VB vai direto para a secagem no dia da quebra.</div></div>
     <div class="campo"><label for="fObs">Observação (opcional)</label><textarea id="fObs" placeholder="Ex.: experimento de fermentação"></textarea></div>`}
@@ -3854,6 +3885,9 @@ function formNovoLote(existente){
     if (col && queb && queb < col) { marcaErro('fQuebra', 'A quebra não pode ser antes do início da colheita.'); ok = false; }
     if (queb && queb > hojeISO()) { marcaErro('fQuebra', 'A quebra não pode ser no futuro.'); ok = false; }
     if (!corrigindo && (cx == null || cx <= 0)) { marcaErro('fCx', 'Informe a quantidade de caixas (maior que zero).'); ok = false; }
+    const levaDH = corrigindo ? null : ($('#fLevaDH').value || '').slice(0, 16);
+    if (!corrigindo && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(levaDH) || levaDH > agoraLocal())) { marcaErro('fLevaDH', 'Informe o dia e a hora da chegada (não pode ser no futuro).'); ok = false; }
+    else if (!corrigindo && col && levaDH.slice(0, 10) < col) { marcaErro('fLevaDH', 'A chegada não pode ser antes do início da colheita.'); ok = false; }
     const brixTxt = corrigindo ? '' : $('#fBrix').value.trim(), brix = num(brixTxt);
     if (brixTxt && tipo !== 'VB' && (brix == null || brix < 0 || brix > 35)) { marcaErro('fBrix', 'Informe o °Brix entre 0 e 35.'); ok = false; }
     if (!ok) return;
@@ -3878,6 +3912,7 @@ function formNovoLote(existente){
       DataEmbalamento:null, TamanhoSaco:null, QtdSacos:null, MochilaKg:null, CacauSecoKgMigrado:null, Desvio:'NÃO',
       TipoClassificado: tipo === 'VB' ? 'COMMODITY' : 'AGUARDANDO CLASSIFICAÇÃO', EtiquetaImpressa:'NÃO', Obs:$('#fObs').value.trim() || null };
     salvar('tblLotes', reg, [], true);
+    Lev.criar(reg, 1, levaDH, cx, null);
     Estado.etapa = tipo === 'VB' ? 'SECANDO' : 'FERMENTANDO';
     aviso(`Lote ${reg.Lote} criado.`);
     fecharFolha();
@@ -3994,7 +4029,7 @@ function abrirCarga(id){
       <div><dt>Secador</dt><dd>${esc(c.Secador || '—')}</dd></div>
       <div><dt>Entrou</dt><dd>${fmtData(c.DataEntrada)}</dd></div>
       <div><dt>Saiu do secador</dt><dd>${fmtData(c.DataSaida)}</dd></div>
-      <div><dt>Pesagem</dt><dd>${c.DataPesagem ? `${fmtData(c.DataPesagem)} · ${c.QtdSacos} × ${c.TamanhoSaco} kg + ${fmt(num(c.MochilaKg) || 0, 1)} kg` : '—'}</dd></div>
+      <div><dt>Pesagem</dt><dd>${c.DataPesagem ? `${fmtData(c.DataPesagem)} · ${c.QtdSacos} × ${kgSaco(c.TamanhoSaco)} kg + ${fmt(num(c.MochilaKg) || 0, 1)} kg` : '—'}</dd></div>
       <div><dt>Peso total</dt><dd>${arr != null ? `${fmt(arr)} @ (${fmt(num(c.PesoKg), 1)} kg)` : '—'}</dd></div>
       <div><dt>Esperado</dt><dd>${fmt(esp)} @ (${fmt(cx)} cx × 2)</dd></div>
       <div><dt>Rendimento (igual para todos)</dt><dd>${arr != null && esp ? fmtPct(arr / esp) : '—'}</dd></div>
@@ -4002,7 +4037,7 @@ function abrirCarga(id){
       ${um && um.u ? `<div><dt>Última umidade</dt><dd>${fmt(um.v, 1)}% · ${Sec.quando(um.horas)}</dd></div>` : ''}
       <h3>Lotes da carga (${its.length})</h3>
       ${its.map(x => { const l = ls.find(y => y.Lote === x.Lote) || {}; return `<div><dt><button data-lote-c="${esc(l.ID || '')}" style="font-weight:800;text-decoration:underline">${esc(x.Lote)}</button> <small>${esc(l.Variedade || '')} · ${fmt(num(x.CaixasMole))} cx · ${fmtPct(num(x.Fracao))}</small></dt><dd>${num(x.SecoKg) != null ? fmt(num(x.SecoKg) / 15) + ' @' : '—'}</dd></div>`; }).join('')}
-      ${meds.length ? `<h3>Umidade</h3>${meds.map(u => `<div><dt>${fmtDH(u.DataHora)}</dt><dd>${fmt(num(u.Umidade), 1)}%</dd></div>`).join('')}` : ''}
+      ${meds.length ? `<h3>Umidade <small style="font-weight:400">· toque para corrigir</small></h3>${meds.map(linhaUmidade).join('')}` : ''}
     </dl>
     ${PA.mais}`, null);
   $('#folhaCorpo').onclick = async e => {
@@ -4037,23 +4072,24 @@ function formCargaPesagem(c){
   const its = Carga.lotes(c.CargaID), ls = Carga.lotesObj(c.CargaID), cx = its.reduce((a, x) => a + (num(x.CaixasMole) || 0), 0);
   abrirFolha('Pesagem da carga', `<div class="previa"><b>${esc(c.CargaID)}</b> · ${its.length} lote(s) · esperado ${fmt(cx * 2)} @</div>
     <div class="campo"><label for="cpData">Data da pesagem e embalamento</label><input type="date" id="cpData" value="${esc(c.DataPesagem || hojeISO())}"></div>
-    <div class="campo"><span class="rotulo">Tamanho do saco</span>${chips('cpSaco', [{v:'60',r:'60 kg'},{v:'30',r:'30 kg'}], c.TamanhoSaco != null ? String(c.TamanhoSaco) : '60')}</div>
+    ${campoSaco('cpSaco', 'cpSacoKg', ls.length > 0 && ls.every(l => l.Tipo === 'VB'), c.TamanhoSaco)}
     <div class="duas"><div class="campo"><label for="cpQtd">Sacos cheios</label><input type="text" inputmode="numeric" id="cpQtd" value="${c.QtdSacos ?? ''}" autocomplete="off"></div>
       <div class="campo"><label for="cpMoc">Mochila (kg)</label><input type="text" inputmode="decimal" id="cpMoc" value="${c.MochilaKg != null ? String(c.MochilaKg).replace('.', ',') : ''}" placeholder="0" autocomplete="off"></div></div>
     <div class="conta" id="cpConta" aria-live="polite"></div>
     <h2 class="sec">Divisão entre os lotes <small style="font-weight:600;color:var(--apagado)">· pelo cacau mole</small></h2><dl class="grade" id="cpDiv"></dl>`,
     `<button class="btn prim" id="cpSalvar">Salvar pesagem</button>`);
-  const ler = () => { const t = num(valChip('cpSaco')), q = num($('#cpQtd').value), m = num($('#cpMoc').value) || 0; return q == null ? null : { t, q, m, kg:t * q + m }; };
+  const ler = () => { const t = lerSaco('cpSaco', 'cpSacoKg'), q = num($('#cpQtd').value), m = num($('#cpMoc').value) || 0; return q == null || t == null ? null : { t, q, m, kg:t * q + m }; };
   const calc = () => { const r = ler(); if (!r) { $('#cpConta').innerHTML = '<div class="eq">Informe sacos e mochila</div>'; $('#cpDiv').innerHTML = ''; return; }
-    $('#cpConta').innerHTML = `<div class="eq">${r.q} × ${r.t} kg + ${fmt(r.m, 1)} kg = ${fmt(r.kg, 1)} kg</div><div class="res"><em>${fmt(r.kg / 15)}</em> @</div><div class="rend">${cx ? 'Rendimento ' + fmtPct(r.kg / 15 / (cx * 2)) + ' do esperado, igual para todos os lotes' : ''}</div>`;
+    $('#cpConta').innerHTML = `<div class="eq">${r.q} × ${fmt(r.t, r.t % 1 ? 1 : 0)} kg + ${fmt(r.m, 1)} kg = ${fmt(r.kg, 1)} kg</div><div class="res"><em>${fmt(r.kg / 15)}</em> @</div><div class="rend">${cx ? 'Rendimento ' + fmtPct(r.kg / 15 / (cx * 2)) + ' do esperado, igual para todos os lotes' : ''}</div>`;
     $('#cpDiv').innerHTML = Carga.dividir(its, r.kg).map(x => `<div><dt>${esc(x.Lote)} <small>· ${fmt(num(x.CaixasMole))} cx · ${fmtPct(x.Fracao)}</small></dt><dd>${fmt(x.SecoKg / 15)} @</dd></div>`).join(''); };
   const corpo = $('#folhaCorpo'); corpo.addEventListener('input', calc); corpo.addEventListener('click', e => { if (e.target.closest('[data-chips]')) setTimeout(calc); }); calc();
   $('#cpSalvar').onclick = () => {
     limpaErros(); const d = $('#cpData').value, r = ler(), qTxt = $('#cpQtd').value.trim(); let ok = true;
     if (!d || d > hojeISO()) { marcaErro('cpData', 'Informe a data (não pode ser no futuro).'); ok = false; }
     else if (d < c.DataEntrada) { marcaErro('cpData', `Não pode ser antes da entrada no secador (${fmtData(c.DataEntrada)}).`); ok = false; }
-    if (!r || !/^\d+$/.test(qTxt)) { marcaErro('cpQtd', 'Número inteiro de sacos (0 se houver só mochila).'); ok = false; }
-    if (r && (r.m < 0 || r.m >= r.t)) { marcaErro('cpMoc', `A mochila precisa ser menor que o saco de ${r.t} kg.`); ok = false; }
+    if (!validaSaco('cpSacoKg')) ok = false;
+    else if (!r || !/^\d+$/.test(qTxt)) { marcaErro('cpQtd', 'Número inteiro de sacos (0 se houver só mochila).'); ok = false; }
+    if (r && (r.m < 0 || r.m >= r.t)) { marcaErro('cpMoc', `A mochila precisa ser menor que o saco de ${fmt(r.t, 1)} kg.`); ok = false; }
     if (r && r.kg <= 0) { marcaErro('cpQtd', 'O peso não pode ser zero.'); ok = false; }
     if (!ok) return;
     const div = Carga.dividir(its, r.kg), saida = c.DataSaida || d;
@@ -4184,7 +4220,9 @@ function formUmidade(lAlvo){
     <div class="campo"><label for="uObs">Observação</label><input type="text" id="uObs" autocomplete="off" placeholder="opcional"></div>
     <dl class="grade hist-um" id="uHist"></dl>`, `<button class="btn prim" id="uSalvar">Salvar medição</button>`);
   const hist = () => { const l = DB.get('tblLotes', $('#uLote').value); const m = l ? Sec.medicoes(l.Lote).slice(0, 6) : [];
-    $('#uHist').innerHTML = m.length ? `<h3>Últimas medições</h3>${m.map(u => `<div><dt>${fmtDH(u.DataHora)}${u.Local ? ' · ' + esc(u.Local) : ''}</dt><dd>${fmt(num(u.Umidade), 1)}%</dd></div>`).join('')}` : ''; $('#uHist').hidden = !m.length; };
+    $('#uHist').innerHTML = m.length ? `<h3>Últimas medições <small style="font-weight:400">· toque para corrigir</small></h3>${m.map(linhaUmidade).join('')}` : ''; $('#uHist').hidden = !m.length; };
+  $('#uHist').addEventListener('click', e => { const r = e.target.closest('[data-umid]'); if (!r) return; e.stopPropagation();
+    const lsel = DB.get('tblLotes', $('#uLote').value); formEditarUmidade(DB.get('tblUmidades', r.dataset.umid), () => formUmidade(lsel || lAlvo)); }, true);
   $('#uLote').onchange = () => { const l = DB.get('tblLotes', $('#uLote').value); $('#uLoc').innerHTML = opLocal(l && l.Lote); hist(); };
   hist();
   $('#uSalvar').onclick = () => {
@@ -4213,6 +4251,46 @@ function formLocal(l){
   };
 }
 
+/* ----- Corrigir ou apagar uma medição de umidade (2.12.0) -----
+   Corrigir: muda valor, dia/hora, local e observação; a planilha registra AlteradoEm.
+   Apagar: a linha continua na planilha com a umidade em branco e uma observação (o app deixa de mostrá-la).
+   Medição feita na carga do secador: vale para todos os lotes da carga, então a correção também. */
+const linhaUmidade = u => `<div data-umid="${esc(u.ID)}" style="cursor:pointer"><dt>${fmtDH(u.DataHora)}${u.Local ? ' · ' + esc(u.Local) : ''}</dt><dd>${fmt(num(u.Umidade), 1)}% <span style="color:var(--apagado)">✎</span></dd></div>`;
+const irmasUmidade = u => /^carga /.test(u.Obs || '') ? DB.t('tblUmidades').filter(x => x.Obs === u.Obs && x.DataHora === u.DataHora && num(x.Umidade) === num(u.Umidade)) : [u];
+function formEditarUmidade(u, depois){
+  if (!u) return aviso('Medição não encontrada no aparelho.', true);
+  const volta = depois || (() => voltarFolha()), grupo = irmasUmidade(u), locs = locaisSecagem();
+  const obsLimpa = /^carga /.test(u.Obs || '') ? '' : (u.Obs || '');
+  abrirFolha('Corrigir umidade', `
+    <div class="previa">${grupo.length > 1 ? `<b>${esc(u.Obs)}</b><p>Medição da carga: a correção vale para os ${grupo.length} lotes (${grupo.map(x => esc(x.Lote)).join(', ')}).</p>` : codigoHTML(u.Lote)}</div>
+    <div class="duas"><div class="campo"><label for="ueVal">Umidade (%)</label><input type="text" inputmode="decimal" id="ueVal" value="${esc(String(num(u.Umidade)).replace('.', ','))}" autocomplete="off"></div>
+      <div class="campo"><label for="ueDH">Dia e hora</label><input type="datetime-local" id="ueDH" value="${esc(u.DataHora || '')}"></div></div>
+    <div class="campo"><label for="ueLoc">Local medido</label><select id="ueLoc"><option value="">—</option>${locs.map(x => `<option ${x === u.Local ? 'selected' : ''}>${esc(x)}</option>`).join('')}${u.Local && !locs.includes(u.Local) ? `<option selected>${esc(u.Local)}</option>` : ''}</select></div>
+    ${grupo.length > 1 ? '' : `<div class="campo"><label for="ueObs">Observação</label><input type="text" id="ueObs" value="${esc(obsLimpa)}" autocomplete="off" placeholder="opcional"></div>`}
+    <p class="nota">Lançada por ${esc(u.Usuario || '—')}${u.CriadoEm ? ' em ' + new Date(u.CriadoEm).toLocaleString('pt-BR', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : ''}.</p>`,
+    `<button class="btn sec" id="ueApagar" style="color:var(--perigo)">Apagar</button><button class="btn prim" id="ueSalvar">Salvar correção</button>`);
+  $('#ueSalvar').onclick = () => {
+    limpaErros(); const v = num($('#ueVal').value), dh = ($('#ueDH').value || '').slice(0, 16), loc = $('#ueLoc').value || null; let ok = true;
+    if (v == null || v <= 0 || v > 70) { marcaErro('ueVal', 'Umidade entre 0 e 70%.'); ok = false; }
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(dh) || dh > agoraLocal()) { marcaErro('ueDH', 'Informe o dia e a hora (não pode ser no futuro).'); ok = false; }
+    if (!ok) return;
+    grupo.forEach(x => { const novo = { ...x, Umidade:v, DataHora:dh, Local:loc };
+      if (grupo.length === 1) novo.Obs = $('#ueObs').value.trim() || null;
+      const mud = ['Umidade', 'DataHora', 'Local', 'Obs'].filter(k => String(novo[k] ?? '') !== String(x[k] ?? ''));
+      if (mud.length) salvar('tblUmidades', novo, mud, false); });
+    aviso(`Umidade corrigida: ${fmt(v, 1)}%.`); volta();
+  };
+  $('#ueApagar').onclick = async () => {
+    if (!(await confirmar('Apagar esta medição?', `${fmt(num(u.Umidade), 1)}% em ${fmtDH(u.DataHora)}${grupo.length > 1 ? ` (nos ${grupo.length} lotes da carga)` : ''}. Na planilha a linha fica com a umidade em branco e o registro de quem apagou.`, 'Apagar'))) return;
+    const quem = Auth.usuario() || Cfg.get().aparelho || 'app', quando = new Date().toLocaleString('pt-BR', { day:'2-digit', month:'2-digit', year:'2-digit', hour:'2-digit', minute:'2-digit' });
+    grupo.forEach(x => salvar('tblUmidades', { ...x, Umidade:null, Obs:`APAGADA em ${quando} por ${quem} (era ${fmt(num(x.Umidade), 1)}%)${x.Obs ? ' · ' + x.Obs : ''}` }, ['Umidade', 'Obs'], false));
+    aviso('Medição apagada.'); volta();
+  };
+}
+document.addEventListener('click', e => { const r = e.target.closest('#folhaCorpo [data-leva]'); if (!r) return; e.stopPropagation();
+  const x = DB.get('tblLevas', r.dataset.leva), l = x && DB.get('tblLotes', x.LoteID); if (x && l) formLeva(l, x); }, true);
+document.addEventListener('click', e => { const r = e.target.closest('#folhaCorpo [data-umid]'); if (!r || r.closest('#uHist')) return; e.stopPropagation(); formEditarUmidade(DB.get('tblUmidades', r.dataset.umid)); }, true);
+
 /* ----- Painel de ações (2.7.0) -----
    attr: atributo lido pelo onclick da folha (data-acao / data-va).
    g.passo / g.alt: [acao, rótulo]  ·  g.atalhos: [acao, rótulo, ícone]  ·  g.mais: [acao, rótulo, detalhe, perigo] */
@@ -4223,6 +4301,7 @@ const ICO = {
   laudo:'<circle cx="12" cy="9" r="5"/><path d="M9 13.5 8 21l4-2 4 2-1-7.5"/>',
   maquina:'<path d="M4 7h16M4 12h16M4 17h10"/><path d="M18 15l3 2-3 2"/>',
   seta:'<path d="M5 12h14M13 6l6 6-6 6"/>',
+  caixa:'<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
   gota:'<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',
   caminhao:'<rect x="2" y="7" width="12" height="9" rx="1"/><path d="M14 10h4l3 3v3h-7"/><circle cx="6" cy="18" r="1.8"/><circle cx="17" cy="18" r="1.8"/>',
 };
@@ -4247,7 +4326,7 @@ function abrirLote(id){
   const iAtual = passos.findIndex(p => !p[1]);
   const seco = Lote.seco(l), rend = Lote.rendimento(l);
   const G = { passo:[], alt:[], atalhos:[], mais:[] };
-  if (!semID && st !== 'DESVIO') {
+  if (!semID && st !== 'DESVIO' && st !== 'CANCELADO') {
     if (st === 'FERMENTANDO' && !l.DataHoraPrimeiroVira) { G.passo.push(['vira', 'Registrar primeiro vira']); G.alt.push(['secagem', 'Registrar início da secagem']); }
     else if (st === 'FERMENTANDO') G.passo.push(['secagem', 'Registrar início da secagem']);
     if (st === 'SECANDO') { G.passo.push(['retirada', 'Registrar retirada da barcaça']); G.alt.push(['embalar', 'Pesar e embalar agora']); }
@@ -4255,6 +4334,7 @@ function abrirLote(id){
     const classificado = l.TipoClassificado && l.TipoClassificado !== 'AGUARDANDO CLASSIFICAÇÃO';
     const rotCls = l.Tipo === 'VB' ? 'Classificação' : 'Registrar teste de corte';
     if (st === 'EMBALADO' && !classificado) G.passo.push(['classificar', rotCls]);
+    if (Lev.podeIncluir(l)) G.atalhos.push(['leva', '+ Leva', 'caixa']);
     if (st === 'SECANDO') G.atalhos.push(['umidade', 'Umidade', 'gota']);
     G.atalhos.push(['etiqueta', 'Etiqueta', 'etiqueta'], ['relatorio', 'Relatório PDF', 'relatorio']);
     if (st === 'SECANDO') G.mais.push(['local', 'Local de secagem', Sec.locaisDe(l.Lote).join(', ') || 'sem local definido']);
@@ -4266,8 +4346,11 @@ function abrirLote(id){
     G.mais.push(['editar', 'Editar caixas, quebra e observação']);
     if (Lote.podeCorrigirCodigo(l)) G.mais.push(['corrigir', 'Corrigir fazenda, tipo ou colheita']);
   }
-  if (!semID) G.mais.push(['desvio', l.Desvio === 'SIM' ? 'Desfazer marcação de desvio' : 'Marcar como desvio', l.Desvio === 'SIM' ? '' : 'O lote sai das contas de estoque e rendimento', l.Desvio !== 'SIM']);
-  if (st === 'DESVIO') G.abrir = true;
+  if (!semID && st !== 'CANCELADO' && st !== 'DESVIO') G.mais.push(['entradaAvulsa', 'Incluir no estoque', 'Saldo inicial (fora da migração) ou resto de amostra deste lote']);
+  if (!semID && st === 'CANCELADO') G.mais.push(['descancelar', 'Desfazer cancelamento', 'O lote volta para as telas e para as contas']);
+  else if (!semID) G.mais.push(['desvio', l.Desvio === 'SIM' ? 'Desfazer marcação de desvio' : 'Marcar como desvio', l.Desvio === 'SIM' ? '' : 'O lote sai das contas de estoque e rendimento', l.Desvio !== 'SIM']);
+  if (!semID && l.Desvio !== 'SIM' && Lote.podeCancelar(l)) G.mais.push(['cancelarLote', 'Excluir lote', 'Lançado por engano ou repetido: some das telas e fica na planilha como cancelado', true]);
+  if (st === 'DESVIO' || st === 'CANCELADO') G.abrir = true;
   const cgL = Carga.doLote(l.Lote), cgItem = cgL && Carga.lotes(cgL.CargaID).find(x => x.Lote === l.Lote && num(x.CaixasMole));
   if (cgL && cgItem && !semID) {   /* lote numa carga do secador: retirada, pesagem e local são feitos na carga */
     const fora = ['retirada', 'embalar', 'desfazRetirada', 'secagem', 'desfazSecagem', 'local', 'umidade'];
@@ -4284,7 +4367,8 @@ function abrirLote(id){
     <div class="det-topo">${codigoHTML(l.Lote, 'grande' + (pendenteDeEnvio(l.ID) ? ' prov' : ''))}<span class="selo s-${st.split(' ')[0]}">${st}</span></div>
     ${pendenteDeEnvio(l.ID) ? '<p class="nota">Número ainda não confirmado pela planilha. Será confirmado na próxima sincronização.</p>' : ''}
     ${semID ? '<p class="nota">Este lote foi criado no notebook e ainda não recebeu identificação da planilha. Aguarde a próxima sincronização para editá-lo.</p>' : ''}
-    ${ver !== 'OK' ? `<p class="nota" style="color:var(--alerta);font-weight:700">Atenção: ${esc(ver)}</p>` : ''}
+    ${ver !== 'OK' && st !== 'CANCELADO' ? `<p class="nota" style="color:var(--alerta);font-weight:700">Atenção: ${esc(ver)}</p>` : ''}
+    ${(() => { const c = Lote.cancelamento(l); return st === 'CANCELADO' && c ? `<p class="nota" style="color:var(--perigo);font-weight:700">Lote cancelado em ${fmtData(c.DataCancelamento)}${c.Usuario ? ' por ' + esc(c.Usuario) : ''}: ${esc(c.Motivo || '')}</p>` : ''; })()}
     <div class="trilha">${passos.map((p, i) => `<div class="${p[1] ? 'feito' : i === iAtual ? 'atual' : ''}">${p[0]}</div>`).join('')}</div>
     ${PA.topo}
     <dl class="grade">
@@ -4293,13 +4377,14 @@ function abrirLote(id){
       <div><dt>Tipo · variedade</dt><dd>${esc(l.Tipo)} · ${esc(l.Variedade || '—')}</dd></div>
       <div><dt>Mês do lote</dt><dd>${fmtMes(Lote.mesRef(l))}</dd></div>
       <h3>Volumes</h3>
-      <div><dt>Cacau mole</dt><dd>${fmt(l.CacauMole)} cx</dd></div>
+      <div><dt>Cacau mole</dt><dd>${fmt(l.CacauMole)} cx${Lev.doLote(l).length > 1 ? ` <small>(${Lev.doLote(l).length} levas)</small>` : ''}</dd></div>
       ${l.Tipo !== 'VB' ? `<div><dt>Grau Brix</dt><dd>${l.GrauBrix != null ? fmt(l.GrauBrix, 1) + ' °Brix' : '—'}</dd></div>` : ''}
       <div><dt>Esperado seco</dt><dd>${fmt(Lote.esperado(l))} @</dd></div>
       <div><dt>Cacau seco</dt><dd>${seco == null ? '—' : `${fmt(seco)} @ <small>(${fmt(Lote.secoKg(l), 1)} kg)</small>`}</dd></div>
-      ${l.QtdSacos != null ? `<div><dt>Pesagem</dt><dd>${l.QtdSacos} × ${l.TamanhoSaco} kg + ${fmt(l.MochilaKg || 0, 1)} kg</dd></div>` : ''}
+      ${l.QtdSacos != null ? `<div><dt>Pesagem</dt><dd>${l.QtdSacos} × ${kgSaco(l.TamanhoSaco)} kg + ${fmt(l.MochilaKg || 0, 1)} kg</dd></div>` : ''}
       ${(() => { const c = Carga.doLote(l.Lote); return c ? `<div><dt>Secador</dt><dd>carga ${esc(c.CargaID)} · ${esc(c.Secador)}${c.VolumeCodigo && c.VolumeCodigo !== l.Lote ? ' → volume ' + esc(c.VolumeCodigo) : ''}</dd></div>` : ''; })()}
       <div><dt>Rendimento</dt><dd>${fmtPct(rend)}</dd></div>
+      ${(() => { const lv = Lev.doLote(l); return lv.length ? `<h3>Chegada do cacau mole · ${lv.length} leva(s) <small style="font-weight:400">· toque para corrigir</small></h3>${lv.map(linhaLeva).join('')}` : ''; })()}
       <h3>Datas</h3>
       <div><dt>Início da colheita</dt><dd>${fmtData(l.DataInicioColheita)}</dd></div>
       <div><dt>Final da quebra</dt><dd>${fmtData(l.DataFinalQuebra)}</dd></div>
@@ -4310,7 +4395,7 @@ function abrirLote(id){
         const h = [...new Set(DB.t('tblSecagemLocal').filter(x => x.Lote === l.Lote).map(x => x.Local))]; return h.length ? esc(h.join(', ')) + ' <small>(até a retirada)</small>' : '—'; })()}</dd></div>
       <div><dt>Retirada da barcaça</dt><dd>${fmtData(l.DataFimSecagem)}${l.DataFimSecagem && !l.DataEmbalamento ? ` · há ${diasEntre(l.DataFimSecagem, hojeISO())} d sem pesar` : ''}</dd></div>
       <div><dt>Pesagem e embalamento</dt><dd>${fmtData(l.DataEmbalamento)}${l.DataFimSecagem && l.DataEmbalamento ? ` · ${diasEntre(l.DataFimSecagem, l.DataEmbalamento)} d após a retirada` : ''}</dd></div>
-      ${(() => { const m = Sec.medicoes(l.Lote); return m.length ? `<h3>Umidade na secagem · ${m.length} medição(ões)</h3>${m.slice(0, 6).map(u => `<div><dt>${fmtDH(u.DataHora)}${u.Local ? ' · ' + esc(u.Local) : ''}</dt><dd>${fmt(num(u.Umidade), 1)}%</dd></div>`).join('')}` : ''; })()}
+      ${(() => { const m = Sec.medicoes(l.Lote); return m.length ? `<h3>Umidade na secagem · ${m.length} medição(ões) <small style="font-weight:400">· toque para corrigir</small></h3>${m.slice(0, 6).map(linhaUmidade).join('')}` : ''; })()}
       <h3>Qualidade</h3>
       <div><dt>Classificação</dt><dd>${esc(l.TipoClassificado || '—')}</dd></div>
       <div><dt>Apto à máquina</dt><dd>${l.TipoClassificado === 'P/SELEÇÃO' ? 'SIM' : 'NÃO'}</dd></div>
@@ -4322,6 +4407,7 @@ function abrirLote(id){
     const a = e.target.closest('[data-acao]'); if (!a) return;
     const acao = a.dataset.acao;
     if (acao === 'carga') abrirCarga(Carga.doLote(l.Lote).CargaID);
+    else if (acao === 'leva') formLeva(l);
     else if (acao === 'volCarga') abrirVolumePorCodigo(Carga.doLote(l.Lote).VolumeCodigo);
     else if (acao === 'umidade') formUmidade(l);
     else if (acao === 'local') formLocal(l);
@@ -4347,12 +4433,44 @@ function abrirLote(id){
     else if (acao === 'relatorio') pdfRelatorio(l);
     else if (acao === 'corrigir') formNovoLote(l);
     else if (acao === 'classificar') { const v = DB.t('tblVolumes').find(x => x.Origem === 'EMBALAGEM' && x.LoteOrigem === l.Lote); if (l.Tipo === 'VB') formClassificar(l); else if (v) formAnalise(v); else formAnalise(null, l.Lote); }
+    else if (acao === 'cancelarLote') formCancelarLote(l);
+    else if (acao === 'entradaAvulsa') formEntradaAvulsa(l.Lote);
+    else if (acao === 'descancelar') {
+      if (await confirmar('Desfazer o cancelamento?', `${l.Lote} volta para as telas e para as contas.`, 'Desfazer')) {
+        const c = Lote.cancelamento(l); if (c) salvar('tblLotesCancelados', { ...c, Desfeito:'SIM' }, ['Desfeito'], false);
+        salvar('tblLotes', { ...l, Desvio:'NÃO', Obs:(l.Obs || '').replace(/^CANCELADO em [^·]*·?\s*/, '') || null }, ['Desvio', 'Obs'], false);
+        Estado.etapa = 'TODOS'; aviso(`${l.Lote} voltou.`); fecharFolha();
+      }
+    }
     else if (acao === 'desvio') {
       const marcar = l.Desvio !== 'SIM';
       if (await confirmar(marcar ? 'Marcar como desvio?' : 'Desfazer desvio?', marcar ? 'O lote sai dos totais e do rendimento. Use em caso de roubo ou perda total.' : 'O lote volta a contar nos totais.', marcar ? 'Marcar desvio' : 'Desfazer')) {
         salvar('tblLotes', { ...l, Desvio: marcar ? 'SIM' : 'NÃO' }, ['Desvio'], false); aviso(marcar ? 'Lote marcado como desvio.' : 'Desvio desfeito.'); fecharFolha();
       }
     }
+  };
+}
+
+/* ----- Excluir lote = cancelar (2.12.0) -----
+   Só para lote que ainda não virou volume, não está em carga do secador e não tem teste de corte.
+   Na tblLotes: Desvio = SIM (fica fora de todas as contas da planilha) e a observação "CANCELADO em ...".
+   Na aba LotesCancelados: data, motivo e quem cancelou. Dá para desfazer. */
+function formCancelarLote(l){
+  abrirFolha('Excluir lote', `
+    <div class="previa">${codigoHTML(l.Lote, 'grande')}<p>${esc(l.Tipo)} · ${esc(l.Variedade || '—')} · ${fmt(num(l.CacauMole))} cx · quebra ${fmtData(l.DataFinalQuebra)}</p></div>
+    <div class="campo"><span class="rotulo">Motivo</span>${chips('cxMot', ['LANÇADO POR ENGANO', 'LOTE REPETIDO', 'OUTRO'], '')}</div>
+    <div class="campo"><label for="cxObs">Detalhe</label><input type="text" id="cxObs" autocomplete="off" placeholder="Ex.: repetido do 1226LUVCB03"></div>
+    <p class="nota">O lote some das telas e das contas. Na planilha a linha continua, marcada como desvio, com a observação do cancelamento; a aba <b>LotesCancelados</b> guarda data, motivo e quem cancelou. Dá para desfazer depois em <b>Lotes → Cancelados</b>.</p>`,
+    `<button class="btn prim" id="cxSalvar" style="background:var(--perigo)">Excluir lote</button>`);
+  $('#cxSalvar').onclick = () => {
+    limpaErros(); const m = valChip('cxMot'), det = $('#cxObs').value.trim();
+    if (!m) return aviso('Escolha o motivo.', true);
+    if (m === 'OUTRO' && !det) return marcaErro('cxObs', 'Explique o motivo.');
+    const motivo = m === 'OUTRO' ? det : m.charAt(0) + m.slice(1).toLowerCase() + (det ? ': ' + det : ''), d = hojeISO();
+    salvar('tblLotesCancelados', { ID:'CX-' + l.ID + '-' + Date.now().toString(36), LoteID:l.ID, Lote:l.Lote, DataCancelamento:d, Motivo:motivo, Usuario:Auth.usuario() || Cfg.get().aparelho || '', Desfeito:'NÃO' }, [], true);
+    salvar('tblLotes', { ...l, Desvio:'SIM', Obs:`CANCELADO em ${fmtData(d)}: ${motivo}` + (l.Obs ? ' · ' + l.Obs : '') }, ['Desvio', 'Obs'], false);
+    Sec.fecharTodos(l, d, 'lote cancelado');
+    aviso(`${l.Lote} excluído (cancelado).`); fecharFolha();
   };
 }
 
@@ -4421,13 +4539,31 @@ function formRetirada(l){
   };
 }
 
+/* ----- Peso do saco (2.12.0) -----
+   CB/CF: saco de 60 ou 30 kg (chips). VB: o peso do saco cheio varia com o tamanho das amêndoas (≈40 a 50 kg),
+   então é digitado: peso de cada saco + quantidade de sacos + mochila. Vai para TamanhoSaco (kg, com decimal). */
+const SACO_VB = { MIN:20, MAX:70 };
+const kgSaco = v => num(v) == null ? '—' : fmt(num(v), num(v) % 1 ? 1 : 0);
+function campoSaco(nomeChip, idInput, ehVB, atual){
+  if (!ehVB) return `<div class="campo"><span class="rotulo">Tamanho do saco</span>${chips(nomeChip, [{v:'60',r:'60 kg'},{v:'30',r:'30 kg'}], atual != null && [60, 30].includes(num(atual)) ? String(num(atual)) : '60')}</div>`;
+  const ult = DB.t('tblLotes').filter(x => x.Tipo === 'VB' && num(x.TamanhoSaco) != null && x.DataEmbalamento).sort((a, b) => String(b.DataEmbalamento).localeCompare(String(a.DataEmbalamento)))[0];
+  return `<div class="campo"><label for="${idInput}">Peso de cada saco cheio (kg)</label><input type="text" inputmode="decimal" id="${idInput}" value="${atual != null ? esc(String(num(atual)).replace('.', ',')) : ''}" placeholder="${ult ? 'último: ' + String(num(ult.TamanhoSaco)).replace('.', ',') : 'ex.: 45'}" autocomplete="off">
+    <div class="ajuda">Cacau VB: pese um saco cheio e digite o peso. Os sacos do lote ficam com esse peso.</div></div>`;
+}
+const lerSaco = (nomeChip, idInput) => $('#' + idInput) ? num($('#' + idInput).value) : num(valChip(nomeChip));
+function validaSaco(idInput){
+  const el = $('#' + idInput); if (!el) return true;
+  const t = num(el.value); if (t == null || t < SACO_VB.MIN || t > SACO_VB.MAX) { marcaErro(idInput, `Peso do saco entre ${SACO_VB.MIN} e ${SACO_VB.MAX} kg.`); return false; }
+  return true;
+}
+
 /* ----- Momento 3: embalamento + pesagem (sacos + mochila) ----- */
 function formEmbalar(l){
   abrirFolha('Embalamento e pesagem', `
     <div class="previa">${codigoHTML(l.Lote)}<p>Esperado: ${fmt(Lote.esperado(l))} @ (${fmt(l.CacauMole)} cx × 2).</p></div>
     ${l.DataFimSecagem ? `<p class="nota">Retirado da barcaça em ${fmtData(l.DataFimSecagem)}.</p>` : ''}
     <div class="campo"><label for="fEmb">Data da pesagem e embalamento</label><input type="date" id="fEmb" value="${esc(l.DataEmbalamento || hojeISO())}"></div>
-    <div class="campo"><span class="rotulo">Tamanho do saco</span>${chips('saco', [{v:'60',r:'60 kg'},{v:'30',r:'30 kg'}], l.TamanhoSaco != null ? String(l.TamanhoSaco) : '60')}</div>
+    ${campoSaco('saco', 'fSacoKg', l.Tipo === 'VB', l.TamanhoSaco)}
     <div class="duas">
       <div class="campo"><label for="fQtd">Sacos cheios</label><input type="text" inputmode="numeric" id="fQtd" value="${l.QtdSacos ?? ''}" autocomplete="off"></div>
       <div class="campo"><label for="fMoc">Mochila (kg)</label><input type="text" inputmode="decimal" id="fMoc" value="${l.MochilaKg != null ? String(l.MochilaKg).replace('.', ',') : ''}" placeholder="0" autocomplete="off"></div>
@@ -4436,10 +4572,10 @@ function formEmbalar(l){
     ${l.CacauSecoKgMigrado != null && l.QtdSacos == null ? `<p class="nota">Peso migrado da planilha antiga: ${fmt(l.CacauSecoKgMigrado, 1)} kg (${fmt(l.CacauSecoKgMigrado / 15)} @). Ao salvar, a pesagem por sacos passa a valer.</p>` : ''}`,
     `<button class="btn prim" id="fSalvarEmb">Salvar embalamento</button>`);
   const calc = () => {
-    const t = num(valChip('saco')), q = num($('#fQtd').value), m = num($('#fMoc').value) || 0;
-    if (q == null) { $('#cEq').textContent = 'Informe sacos e mochila'; $('#cRes').textContent = '— @'; $('#cRend').textContent = ''; return null; }
+    const t = lerSaco('saco', 'fSacoKg'), q = num($('#fQtd').value), m = num($('#fMoc').value) || 0;
+    if (q == null || t == null) { $('#cEq').textContent = 'Informe sacos e mochila'; $('#cRes').textContent = '— @'; $('#cRend').textContent = ''; return null; }
     const kg = t * q + m, arr = kg / 15, esp = Lote.esperado(l);
-    $('#cEq').textContent = `${q} × ${t} kg + ${fmt(m, 1)} kg = ${fmt(kg, 1)} kg`;
+    $('#cEq').textContent = `${q} × ${fmt(t, t % 1 ? 1 : 0)} kg + ${fmt(m, 1)} kg = ${fmt(kg, 1)} kg`;
     $('#cRes').innerHTML = `<em>${fmt(arr)}</em> @`;
     $('#cRend').textContent = esp ? `Rendimento ${fmtPct(arr / esp)} do esperado` : '';
     return { t, q, m, arr };
@@ -4454,8 +4590,9 @@ function formEmbalar(l){
     else if (l.DataInicioSecagem && d < l.DataInicioSecagem) { marcaErro('fEmb', `Não pode ser antes do início da secagem (${fmtData(l.DataInicioSecagem)}).`); ok = false; }
     else if (l.DataFimSecagem && d < l.DataFimSecagem) { marcaErro('fEmb', `Não pode ser antes da retirada da barcaça (${fmtData(l.DataFimSecagem)}).`); ok = false; }
     else if (d > hojeISO()) { marcaErro('fEmb', 'A data não pode ser no futuro.'); ok = false; }
-    if (!r || !/^\d+$/.test(qTxt)) { marcaErro('fQtd', 'Informe um número inteiro de sacos (0 se houver só mochila).'); ok = false; }
-    if (r && (r.m < 0 || r.m >= r.t)) { marcaErro('fMoc', `A mochila precisa ser menor que o saco de ${r.t} kg.`); ok = false; }
+    if (!validaSaco('fSacoKg')) ok = false;
+    else if (!r || !/^\d+$/.test(qTxt)) { marcaErro('fQtd', 'Informe um número inteiro de sacos (0 se houver só mochila).'); ok = false; }
+    if (r && (r.m < 0 || r.m >= r.t)) { marcaErro('fMoc', `A mochila precisa ser menor que o saco de ${fmt(r.t, 1)} kg.`); ok = false; }
     if (r && r.q === 0 && r.m === 0) { marcaErro('fQtd', 'O peso não pode ser zero.'); ok = false; }
     if (!ok) return;
     const novo = { ...l, DataFimSecagem:l.DataFimSecagem || d, DataEmbalamento:d, TamanhoSaco:r.t, QtdSacos:r.q, MochilaKg:r.m };   /* pesado no mesmo dia da retirada */
@@ -4481,14 +4618,15 @@ function criarOuAtualizarVolumeDoLote(l){
 function formEditar(l){
   abrirFolha('Editar lote', `
     <div class="previa">${codigoHTML(l.Lote)}</div>
-    <div class="campo"><label for="eCx">Cacau mole (caixas)</label><input type="text" inputmode="decimal" id="eCx" value="${l.CacauMole != null ? String(l.CacauMole).replace('.', ',') : ''}" autocomplete="off"></div>
+    ${Lev.doLote(l).length ? `<div class="campo"><span class="rotulo">Cacau mole</span><p class="nota" style="margin:0"><b>${fmt(num(l.CacauMole))} cx</b>, soma de ${Lev.doLote(l).length} leva(s). Para corrigir, toque na leva no lote.</p></div>`
+      : `<div class="campo"><label for="eCx">Cacau mole (caixas)</label><input type="text" inputmode="decimal" id="eCx" value="${l.CacauMole != null ? String(l.CacauMole).replace('.', ',') : ''}" autocomplete="off"></div>`}
     ${l.Tipo !== 'VB' ? `<div class="campo"><label for="eBrix">Grau Brix (°Brix)</label><input type="text" inputmode="decimal" id="eBrix" value="${l.GrauBrix != null ? String(l.GrauBrix).replace('.', ',') : ''}" autocomplete="off"></div>` : ''}
     <div class="campo"><label for="eQueb">Final da quebra</label><input type="date" id="eQueb" value="${esc(l.DataFinalQuebra || '')}"></div>
     ${l.Tipo === 'VB' ? `<div class="campo"><span class="rotulo">Secagem em secador?</span>${chips('secador', ['SIM','NÃO'], l.SecagemSecador || 'NÃO')}</div>` : ''}
     <div class="campo"><label for="eObs">Observação</label><textarea id="eObs">${esc(l.Obs || '')}</textarea></div>`,
     `<button class="btn prim" id="eSalvar">Salvar</button>`);
   $('#eSalvar').onclick = () => {
-    limpaErros(); const cx = num($('#eCx').value), q = $('#eQueb').value; let ok = true;
+    limpaErros(); const cx = $('#eCx') ? num($('#eCx').value) : num(l.CacauMole), q = $('#eQueb').value; let ok = true;
     if (cx == null || cx <= 0) { marcaErro('eCx', 'Informe as caixas (maior que zero).'); ok = false; }
     if (!q || q < l.DataInicioColheita) { marcaErro('eQueb', `A quebra não pode ser antes da colheita (${fmtData(l.DataInicioColheita)}).`); ok = false; }
     if (q && l.DataInicioSecagem && l.Tipo !== 'VB' && q > l.DataInicioSecagem) { marcaErro('eQueb', 'A quebra não pode ser depois do início da secagem.'); ok = false; }
@@ -4501,6 +4639,54 @@ function formEditar(l){
     if (l.Tipo === 'VB') { novo.DataInicioSecagem = q; novo.SecagemSecador = valChip('secador'); }
     salvar('tblLotes', novo, Object.keys(novo).filter(k => novo[k] !== l[k]), false);
     aviso('Alterações salvas.'); fecharFolha();
+  };
+}
+
+/* ----- Recebimento em levas (2.12.0) -----
+   Cada leva: número, dia/hora da chegada e caixas de cacau mole. O CacauMole do lote passa a ser a soma das levas ativas.
+   Lotes antigos sem levas: ao incluir a primeira leva nova, o total que já estava no lote vira a leva 1. */
+const Lev = {
+  doLote: l => DB.t('tblLevas').filter(x => x.LoteID === l.ID && x.Cancelada !== 'SIM').sort((a, b) => (num(a.Leva) || 0) - (num(b.Leva) || 0)),
+  todas: l => DB.t('tblLevas').filter(x => x.LoteID === l.ID),
+  proxima(l){ const n = this.todas(l).map(x => num(x.Leva) || 0); return (n.length ? Math.max(...n) : 0) + 1; },
+  podeIncluir: l => !l.DataEmbalamento && !l.DataFimSecagem && l.Desvio !== 'SIM' && !Carga.doLote(l.Lote),
+  criar(l, leva, dh, cx, obs){ salvar('tblLevas', { ID:l.ID + '|L' + leva, LoteID:l.ID, Lote:l.Lote, Leva:leva, DataHora:dh, Caixas:cx, Usuario:Auth.usuario() || Cfg.get().aparelho || '', Cancelada:'NÃO', Obs:obs || null }, [], true); },
+  /* CacauMole = soma das levas ativas */
+  totalizar(lid){ const l = DB.get('tblLotes', lid); if (!l) return; const s = Math.round(this.doLote(l).reduce((a, x) => a + (num(x.Caixas) || 0), 0) * 100) / 100;
+    if (this.doLote(l).length && num(l.CacauMole) !== s) salvar('tblLotes', { ...l, CacauMole:s }, ['CacauMole'], false); },
+};
+const linhaLeva = x => `<div data-leva="${esc(x.ID)}" style="cursor:pointer"><dt>Leva ${num(x.Leva)} · ${fmtDH(x.DataHora)}</dt><dd>${fmt(num(x.Caixas))} cx <span style="color:var(--apagado)">✎</span></dd></div>`;
+function formLeva(l, x){
+  const editando = !!x, levas = Lev.doLote(l), n = editando ? num(x.Leva) : Lev.proxima(l) + (levas.length || !num(l.CacauMole) ? 0 : 1);
+  abrirFolha(editando ? `Leva ${n}` : 'Nova leva do lote', `
+    <div class="previa">${codigoHTML(l.Lote)}<p>${levas.length ? `${levas.length} leva(s) · ${fmt(levas.reduce((a, y) => a + (num(y.Caixas) || 0), 0))} cx até agora.` : `Até agora: ${fmt(num(l.CacauMole))} cx (vira a leva 1).`}</p></div>
+    <div class="duas"><div class="campo"><label for="lvCx">Caixas desta leva</label><input type="text" inputmode="decimal" id="lvCx" value="${editando ? esc(String(num(x.Caixas)).replace('.', ',')) : ''}" autocomplete="off"></div>
+      <div class="campo"><label for="lvDH">Chegada</label><input type="datetime-local" id="lvDH" value="${esc(editando ? x.DataHora || '' : agoraLocal())}"></div></div>
+    <div class="conta" id="lvConta" aria-live="polite"></div>`,
+    `${editando && levas.length > 1 ? '<button class="btn sec" id="lvApagar" style="color:var(--perigo)">Apagar leva</button>' : ''}<button class="btn prim" id="lvSalvar">${editando ? 'Salvar correção' : 'Registrar leva'}</button>`);
+  const outras = () => levas.filter(y => !editando || y.ID !== x.ID).reduce((a, y) => a + (num(y.Caixas) || 0), 0) + (levas.length ? 0 : num(l.CacauMole) || 0);
+  const calc = () => { const c = num($('#lvCx').value) || 0; $('#lvConta').innerHTML = `<div class="eq">Total do lote</div><div class="res"><em>${fmt(outras() + c)}</em> cx</div><div class="rend">${fmt((outras() + c) * 2)} @ esperadas</div>`; };
+  $('#lvCx').addEventListener('input', calc); calc();
+  $('#lvSalvar').onclick = () => {
+    limpaErros(); const c = num($('#lvCx').value), dh = ($('#lvDH').value || '').slice(0, 16); let ok = true;
+    if (c == null || c <= 0) { marcaErro('lvCx', 'Informe as caixas (maior que zero).'); ok = false; }
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(dh) || dh > agoraLocal()) { marcaErro('lvDH', 'Informe o dia e a hora (não pode ser no futuro).'); ok = false; }
+    else if (l.DataInicioColheita && dh.slice(0, 10) < l.DataInicioColheita) { marcaErro('lvDH', `Não pode ser antes do início da colheita (${fmtData(l.DataInicioColheita)}).`); ok = false; }
+    if (!ok) return;
+    if (editando) { const nx = { ...x, Caixas:c, DataHora:dh }, ch = ['Caixas', 'DataHora'].filter(k => String(nx[k] ?? '') !== String(x[k] ?? '')); if (ch.length) salvar('tblLevas', nx, ch, false); }
+    else {
+      if (!levas.length && num(l.CacauMole)) {   /* lote antigo: o total já lançado vira a leva 1 */
+        const dh1 = l.CriadoEm ? new Date(new Date(l.CriadoEm).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : (l.DataFinalQuebra || hojeISO()) + 'T00:00';
+        Lev.criar(l, Lev.proxima(l), dh1 < dh ? dh1 : dh, num(l.CacauMole), 'leva criada com o total que já estava no lote');
+      }
+      Lev.criar(l, Lev.proxima(l), dh, c, null);
+    }
+    Lev.totalizar(l.ID);
+    const lt = DB.get('tblLotes', l.ID); aviso(`${l.Lote}: ${editando ? 'leva corrigida' : 'leva registrada'} · total ${fmt(num(lt.CacauMole))} cx.`); abrirLote(l.ID);
+  };
+  if ($('#lvApagar')) $('#lvApagar').onclick = async () => {
+    if (!(await confirmar(`Apagar a leva ${n}?`, `${fmt(num(x.Caixas))} cx em ${fmtDH(x.DataHora)}. Na planilha ela fica marcada como cancelada.`, 'Apagar'))) return;
+    salvar('tblLevas', { ...x, Cancelada:'SIM' }, ['Cancelada'], false); Lev.totalizar(l.ID); aviso('Leva apagada.'); abrirLote(l.ID);
   };
 }
 
@@ -4525,10 +4711,14 @@ function formClassificar(l){
    ESTOQUE — volumes, saldos, laudos (mesmas regras das fórmulas da planilha)
    ===================================================================== */
 const DENGO_IG = c => c === 'DENGO' || c === 'IG';
+const CLS_BALANCO = 'PARA BALANÇO DE MASSA';
 const Est = {
   saidasPor(){ const m = {}; DB.t('tblSaidas').forEach(s => { m[s.Volume] = (m[s.Volume] || 0) + (num(s.Quantidade) || 0); }); return m; },
   saldo(v, mapa){ return (num(v.Entrada) || 0) - ((mapa || this.saidasPor())[v.Codigo] || 0); },
-  disp(v, saldo){ return saldo <= 0.0001 ? 'SEM ESTOQUE' : v.Guardado === 'SIM' ? 'GUARDADO' : 'EM ESTOQUE'; },
+  disp(v, saldo){ return saldo <= 0.0001 ? 'SEM ESTOQUE' : v.BalancoMassa === 'SIM' ? 'BALANÇO DE MASSA' : v.Guardado === 'SIM' ? 'GUARDADO' : 'EM ESTOQUE'; },
+  /* 2.12.0: separado para balanço de massa não é vendável (fica fora do disponível e não vai para pedido) */
+  vendavel: v => v.Guardado !== 'SIM' && v.BalancoMassa !== 'SIM',
+  grupo: v => v.BalancoMassa === 'SIM' ? CLS_BALANCO : (v.TipoClassificado || 'AGUARDANDO CLASSIFICAÇÃO'),
   laudoSit(l){ if (!l.DataEmissao) return 'SEM DATA'; const val = addDias(l.DataEmissao, 60); return hojeISO() > val ? 'VENCIDO' : 'VÁLIDO'; },
   laudoValido(v){ if (!DENGO_IG(v.TipoClassificado)) return 'N/A'; return DB.t('tblLaudos').some(l => l.Volume === v.Codigo && this.laudoSit(l) === 'VÁLIDO') ? 'SIM' : 'NÃO'; },
   porCodigo(c){ return DB.t('tblVolumes').find(v => v.Codigo === c); },
@@ -4546,7 +4736,7 @@ function completarDerivados(){
   DB.t('tblLotes').forEach(l => {
     if (semID(l) || String(l.ID).startsWith('MIG-') || !l.DataEmbalamento || Lote.seco(l) == null || l.Desvio === 'SIM') return;
     if (Carga.doLote(l.Lote) && Carga.lotes(Carga.doLote(l.Lote).CargaID).length > 1) return;   /* pesado na carga do secador: o volume é o da mistura */
-    if (!DB.t('tblVolumes').some(v => v.LoteOrigem === l.Lote || v.Codigo === l.Lote)) criarOuAtualizarVolumeDoLote(l);
+    if (!DB.t('tblVolumes').some(v => (v.LoteOrigem === l.Lote && !ORIGENS_AVULSA[v.Origem]) || v.Codigo === l.Lote)) criarOuAtualizarVolumeDoLote(l);
   });
   // 2) volume gerado por processo (ex.: lançado no notebook) sem composição -> rateio pelas entradas
   DB.t('tblVolumes').forEach(v => {
@@ -4574,7 +4764,7 @@ function rateio(processoID, entradasLocais){
 function cartaoVolume(v, saldo){
   const lv = Est.laudoValido(v);
   return `<button class="cartao" data-vol="${esc(v.ID)}">
-    <div class="linha1"><span class="codigo"><span>${esc(v.Codigo)}</span></span><span class="selo s-${v.Guardado === 'SIM' ? 'SECANDO' : 'EMBALADO'}">${v.Guardado === 'SIM' ? 'Guardado' : esc(v.Origem === 'EMBALAGEM' ? 'Lote' : (v.Origem || '').toLowerCase())}</span></div>
+    <div class="linha1"><span class="codigo"><span>${esc(v.Codigo)}</span></span><span class="selo s-${v.Guardado === 'SIM' || v.BalancoMassa === 'SIM' ? 'SECANDO' : 'EMBALADO'}">${v.BalancoMassa === 'SIM' ? 'Balanço de massa' : v.Guardado === 'SIM' ? 'Guardado' : esc(v.Origem === 'EMBALAGEM' ? 'Lote' : (v.Origem || '').toLowerCase())}</span></div>
     <div class="dados">
       <div>Classificação<b>${esc(v.TipoClassificado || '—')}</b></div>
       <div>Variedade<b>${esc(v.Variedade || '—')}${v.Tamanho ? ' · ' + esc(v.Tamanho) : ''}</b></div>
@@ -4588,25 +4778,29 @@ function telaEstoque(){
   const m = Est.saidasPor();
   const todos = DB.t('tblVolumes').map(v => ({ v, s:Est.saldo(v, m) }));
   const comSaldo = todos.filter(x => x.s > 0.0001);
-  const cont = { 'EM ESTOQUE':0, 'GUARDADO':0 }; comSaldo.forEach(x => cont[Est.disp(x.v, x.s)]++);
+  const cont = { 'EM ESTOQUE':0, 'GUARDADO':0, 'BALANÇO DE MASSA':0 }; comSaldo.forEach(x => cont[Est.disp(x.v, x.s)]++);
+  if (Estado.filtroEst === 'BALANÇO DE MASSA' && !cont['BALANÇO DE MASSA']) Estado.filtroEst = 'EM ESTOQUE';
   const q = Estado.buscaEst.trim().toUpperCase();
   let lista = Estado.filtroEst === 'ZERADOS' ? todos.filter(x => x.s <= 0.0001) : comSaldo.filter(x => Est.disp(x.v, x.s) === Estado.filtroEst);
-  if (q && classificacoes().includes(q)) lista = lista.filter(x => (x.v.TipoClassificado || 'AGUARDANDO CLASSIFICAÇÃO') === q);   /* nome exato de classificação (vindo do Resumo) */
+  if (q === CLS_BALANCO) lista = comSaldo.filter(x => x.v.BalancoMassa === 'SIM');
+  else if (q && classificacoes().includes(q)) lista = lista.filter(x => (x.v.TipoClassificado || 'AGUARDANDO CLASSIFICAÇÃO') === q);   /* nome exato de classificação (vindo do Resumo) */
   else if (q) lista = lista.filter(x => (x.v.Codigo || '').toUpperCase().includes(q) || (x.v.TipoClassificado || '').includes(q) || (x.v.Variedade || '').includes(q));
   lista.sort((a, b) => (b.v.DataEntrada || '').localeCompare(a.v.DataEntrada || '') || a.v.Codigo.localeCompare(b.v.Codigo));
-  const porCls = {}; comSaldo.forEach(x => { const c = x.v.TipoClassificado || 'AGUARDANDO CLASSIFICAÇÃO'; porCls[c] = (porCls[c] || 0) + x.s; });
+  const porCls = {}; comSaldo.forEach(x => { const c = Est.grupo(x.v); porCls[c] = (porCls[c] || 0) + x.s; });
   const ordem = classificacoes();
-  const totDisp = comSaldo.filter(x => x.v.Guardado !== 'SIM').reduce((a, x) => a + x.s, 0);
+  const totDisp = comSaldo.filter(x => Est.vendavel(x.v)).reduce((a, x) => a + x.s, 0);
   $('#tela').innerHTML = `
     <div class="blocos">
       <div class="bloco"><div class="r">Disponível</div><div class="n">${fmt(totDisp, 1)}</div><div class="x">@ em ${cont['EM ESTOQUE']} volumes</div></div>
-      <div class="bloco"><div class="r">Guardado</div><div class="n">${fmt(comSaldo.filter(x => x.v.Guardado === 'SIM').reduce((a, x) => a + x.s, 0), 1)}</div><div class="x">@ em ${cont['GUARDADO']} volumes</div></div>
+      <div class="bloco"><div class="r">Guardado</div><div class="n">${fmt(comSaldo.filter(x => Est.disp(x.v, x.s) === 'GUARDADO').reduce((a, x) => a + x.s, 0), 1)}</div><div class="x">@ em ${cont['GUARDADO']} volumes</div></div>
+      ${cont['BALANÇO DE MASSA'] ? `<div class="bloco"><div class="r">Balanço de massa</div><div class="n">${fmt(comSaldo.filter(x => x.v.BalancoMassa === 'SIM').reduce((a, x) => a + x.s, 0), 1)}</div><div class="x">@ em ${cont['BALANÇO DE MASSA']} volume(s) · não vendável</div></div>` : ''}
     </div>
-    <div class="acoes" style="flex-direction:row;margin-bottom:14px"><button class="btn verde" id="btnVenda">Novo pedido</button><button class="btn sec" id="btnProcesso">Máquina ou mistura</button></div>
+    <div class="acoes" style="flex-direction:row;margin-bottom:10px"><button class="btn verde" id="btnVenda">Novo pedido</button><button class="btn sec" id="btnProcesso">Máquina ou mistura</button></div>
+    <button class="btn sec" id="btnEntrada" style="width:100%;margin-bottom:10px">+ Entrada no estoque <small style="font-weight:600;color:var(--apagado)">· saldo inicial ou resto de amostra</small></button>
     ${(() => { const n = DB.t('tblPedidos').filter(p => Ped.situacao(p) === 'AGUARDANDO NF').length; return `<button class="btn sec" id="btnPedidos" style="width:100%;margin-bottom:14px">Pedidos de venda${n ? ` · <b style="color:var(--laranja)">${n} aguardando NF</b>` : ''}</button>`; })()}
     ${Object.keys(porCls).length ? `<table class="tabela" style="margin-bottom:16px"><thead><tr><th>Classificação</th><th>Saldo (@)</th></tr></thead><tbody>
-      ${Object.keys(porCls).sort((a, b) => ordem.indexOf(a) - ordem.indexOf(b)).map(c => `<tr><td>${esc(c)}</td><td>${fmt(porCls[c], 2)}</td></tr>`).join('')}</tbody></table>` : ''}
-    <div class="etapas" role="group" aria-label="Situação">${[['EM ESTOQUE','Em estoque', cont['EM ESTOQUE']],['GUARDADO','Guardados', cont['GUARDADO']],['ZERADOS','Zerados', todos.length - comSaldo.length]].map(([k, r, n]) => `<button data-fest="${k}" aria-pressed="${Estado.filtroEst === k}">${r}<b>${n}</b></button>`).join('')}</div>
+      ${Object.keys(porCls).sort((a, b) => (ordem.indexOf(a) < 0 ? 98 : ordem.indexOf(a)) - (ordem.indexOf(b) < 0 ? 98 : ordem.indexOf(b))).map(c => `<tr><td>${esc(c)}${c === CLS_BALANCO ? ' <small style="color:var(--apagado)">· não vendável</small>' : ''}</td><td>${fmt(porCls[c], 2)}</td></tr>`).join('')}</tbody></table>` : ''}
+    <div class="etapas" role="group" aria-label="Situação">${[['EM ESTOQUE','Em estoque', cont['EM ESTOQUE']],['GUARDADO','Guardados', cont['GUARDADO']], ...(cont['BALANÇO DE MASSA'] ? [['BALANÇO DE MASSA','Balanço de massa', cont['BALANÇO DE MASSA']]] : []),['ZERADOS','Zerados', todos.length - comSaldo.length]].map(([k, r, n]) => `<button data-fest="${k}" aria-pressed="${Estado.filtroEst === k}">${r}<b>${n}</b></button>`).join('')}</div>
     <input class="busca" type="text" id="buscaEst" placeholder="Buscar por código, classificação ou variedade" value="${esc(Estado.buscaEst)}" autocomplete="off">
     ${lista.length ? (largo() ? tabelaVolumes(lista) : `<div class="lista">${lista.slice(0, 80).map(x => cartaoVolume(x.v, x.s)).join('')}</div>`)
       : `<div class="vazio"><strong>${q ? 'Nada encontrado' : 'Nenhum volume aqui'}</strong>${q ? 'Confira o que foi digitado.' : 'Os lotes viram volumes de estoque ao serem embalados.'}</div>`}`;
@@ -4622,18 +4816,19 @@ function abrirVolume(id){
   const comp = Est.composicao(v.Codigo);
   const bloqueado = semID(v);
   const GV = { passo:[], atalhos:[], mais:[], titulo:'Mais ações', rotulo:'Vender' };
-  if (saldo > 0.0001 && v.Guardado !== 'SIM') GV.passo.push(['venda', 'Pedido de venda deste volume']);
+  if (saldo > 0.0001 && Est.vendavel(v)) GV.passo.push(['venda', 'Pedido de venda deste volume']);
   GV.atalhos.push(['etiqueta', 'Etiqueta', 'etiqueta']);
   if (v.Tipo !== 'VB') GV.atalhos.push(['analise', 'Teste de corte', 'corte']);
   if (DENGO_IG(v.TipoClassificado)) GV.atalhos.push(['laudo', 'Laudo CIC', 'laudo']);
   if (saldo > 0.0001) GV.atalhos.push(['processo', 'Máquina ou mistura', 'maquina']);
   if (saldo > 0.0001) GV.mais.push(['guardar', v.Guardado === 'SIM' ? 'Liberar para venda' : 'Guardar (não vender)', v.Guardado === 'SIM' ? 'Volta a aparecer como disponível' : 'Reserva o volume; ele deixa de aparecer como disponível'],
+    ['balanco', v.BalancoMassa === 'SIM' ? 'Voltar para venda' : 'Separar para balanço de massa', v.BalancoMassa === 'SIM' ? 'Deixa de ser reserva de balanço de massa' : 'Não vendável: fica reservado para mistura (elevar IBF)'],
     ['perda', 'Registrar perda ou ajuste', 'Baixa parte do saldo sem venda', true]);
   const PV = painelAcoes('data-va', GV);
   abrirFolha('Volume', `
     <div class="det-topo"><span class="codigo grande"><span>${esc(v.Codigo)}</span></span><span class="selo s-EMBALADO">${esc(Est.disp(v, saldo))}</span></div>
     ${bloqueado ? '<p class="nota">Criado no notebook — aguardando identificação da planilha para ser editado.</p>' : ''}
-    ${!bloqueado && saldo > 0.0001 && v.Guardado === 'SIM' ? '<p class="nota">Volume guardado: para vender, use “Liberar para venda” em Mais ações.</p>' : ''}
+    ${!bloqueado && saldo > 0.0001 && v.BalancoMassa === 'SIM' ? '<p class="nota">Separado para balanço de massa: não é vendável. Para vender, use “Voltar para venda” em Mais ações.</p>' : !bloqueado && saldo > 0.0001 && v.Guardado === 'SIM' ? '<p class="nota">Volume guardado: para vender, use “Liberar para venda” em Mais ações.</p>' : ''}
     ${bloqueado ? '' : PV.topo}
     <dl class="grade">
       <div><dt>Saldo</dt><dd>${pesoTxt(saldo)}</dd></div>
@@ -4642,7 +4837,7 @@ function abrirVolume(id){
       <div><dt>Tipo · variedade</dt><dd>${esc(v.Tipo || '—')} · ${esc(v.Variedade || '—')}${v.Tamanho ? ' · ' + esc(v.Tamanho) : ''}</dd></div>
       <div><dt>Classificação</dt><dd>${esc(v.TipoClassificado || '—')}</dd></div>
       ${v.CandidatoDengo === 'SIM' ? '<div><dt>Candidato a DENGO</dt><dd>aguardando pH do CIC</dd></div>' : ''}
-      ${v.BalancoMassa === 'SIM' ? '<div><dt>Balanço de massa</dt><dd>reservado para elevar IBF</dd></div>' : ''}
+      ${v.BalancoMassa === 'SIM' ? '<div><dt>Balanço de massa</dt><dd>reservado para elevar IBF · não vendável</dd></div>' : ''}
       ${DENGO_IG(v.TipoClassificado) ? `<div><dt>Laudo CIC válido</dt><dd>${Est.laudoValido(v)}</dd></div>` : ''}
       ${comp.length ? `<h3>Composição (lotes de origem)</h3>${comp.map(c => `<div><dt>${esc(c.Lote)}</dt><dd>${fmtPct(num(c.Fracao))}</dd></div>`).join('')}` : ''}
       ${saidas.length ? `<h3>Saídas</h3>${saidas.map(s => `<div><dt>${fmtData(s.Data)} · ${esc(s.TipoSaida === 'VENDA' ? (s.Cliente || 'venda') : (s.TipoSaida || '').toLowerCase())}</dt><dd>${pesoTxt(num(s.Quantidade))}</dd></div>`).join('')}` : ''}
@@ -4661,7 +4856,56 @@ function abrirVolume(id){
     else if (k === 'etiqueta') formEtiquetaVolume(v);
     else if (k === 'laudo') formLaudo(v);
     else if (k === 'perda') formPerda(v);
+    else if (k === 'balanco') { const b = v.BalancoMassa === 'SIM' ? 'NÃO' : 'SIM'; salvar('tblVolumes', { ...v, BalancoMassa:b }, ['BalancoMassa'], false); aviso(b === 'SIM' ? `${v.Codigo} separado para balanço de massa.` : `${v.Codigo} voltou para venda.`); abrirVolume(v.ID); }
     else if (k === 'guardar') { const g = v.Guardado === 'SIM' ? 'NÃO' : 'SIM'; salvar('tblVolumes', { ...v, Guardado:g }, ['Guardado'], false); aviso(g === 'SIM' ? `${v.Codigo} guardado.` : `${v.Codigo} liberado para venda.`); fecharFolha(); }
+  };
+}
+
+/* ---------- Entrada avulsa no estoque, ligada a um lote que já existe (2.12.0) ----------
+   SALDO INICIAL: cacau seco de antes do corte de 19/11/2026 que ficou fora da migração.
+   RESTO DE AMOSTRA: sobra de amostra que volta para o estoque.
+   Não cria lote: cria um volume novo (código do lote + SI ou RA) com composição 100% do lote. */
+const ORIGENS_AVULSA = { 'SALDO INICIAL':{ suf:'SI', r:'Saldo inicial', s:'de antes de 19/11, fora da migração' }, 'RESTO DE AMOSTRA':{ suf:'RA', r:'Resto de amostra', s:'sobra que volta ao estoque' } };
+function codigoAvulso(lote, origem){
+  const base = lote + ' ' + ORIGENS_AVULSA[origem].suf; if (!Est.porCodigo(base)) return base;
+  let n = 2; while (Est.porCodigo(base + n)) n++; return base + n;
+}
+function formEntradaAvulsa(loteInicial){
+  const lotes = DB.t('tblLotes').filter(l => l.Lote && !semID(l) && Lote.status(l) !== 'CANCELADO').map(l => l.Lote).sort((a, b) => b.localeCompare(a));
+  abrirFolha('Entrada no estoque', `
+    <div class="campo"><label for="eaLote">Lote</label><input type="text" id="eaLote" list="eaLotes" value="${esc(loteInicial || '')}" placeholder="Digite ou escolha o código do lote" autocapitalize="characters" autocomplete="off">
+      <datalist id="eaLotes">${lotes.map(c => `<option value="${esc(c)}">`).join('')}</datalist><div class="ajuda" id="eaInfo">O cacau entra ligado a um lote que já existe. Não cria lote novo.</div></div>
+    <div class="campo"><span class="rotulo">De onde vem</span>${chips('eaOrig', Object.entries(ORIGENS_AVULSA).map(([v, o]) => ({ v, r:o.r, s:o.s })), '')}</div>
+    <div class="duas"><div class="campo"><label for="eaData">Data de entrada</label><input type="date" id="eaData" value="${hojeISO()}"></div>
+      <div class="campo"><label for="eaKg">Quantidade (kg)</label><input type="text" inputmode="decimal" id="eaKg" autocomplete="off"></div></div>
+    <div class="campo"><label for="eaCls">Classificação</label><select id="eaCls">${classificacoes().map(c => `<option>${esc(c)}</option>`).join('')}</select></div>
+    <div class="campo"><label for="eaObs">Observação</label><input type="text" id="eaObs" autocomplete="off" placeholder="Ex.: sacos achados no armazém 2"></div>
+    <div class="conta" id="eaConta" aria-live="polite"></div>`, `<button class="btn prim" id="eaSalvar">Registrar entrada</button>`);
+  const lote = () => DB.t('tblLotes').find(l => l.Lote === $('#eaLote').value.trim().toUpperCase());
+  let ultLote = null;
+  const atual = () => {
+    const l = lote(), o = valChip('eaOrig'), kg = num($('#eaKg').value);
+    if (l && l.ID !== ultLote) { ultLote = l.ID; const vol = DB.t('tblVolumes').find(v => v.LoteOrigem === l.Lote || v.Codigo === l.Lote);
+      const cls = (vol && vol.TipoClassificado) || l.TipoClassificado || (l.Tipo === 'VB' ? 'COMMODITY' : 'AGUARDANDO CLASSIFICAÇÃO'); $('#eaCls').value = cls; }
+    $('#eaInfo').innerHTML = l ? `${esc(l.Tipo)} · ${esc(l.Variedade || '—')} · ${esc(Lote.status(l).toLowerCase())}${l.TipoClassificado ? ' · ' + esc(l.TipoClassificado) : ''}` : 'O cacau entra ligado a um lote que já existe. Não cria lote novo.';
+    $('#eaConta').innerHTML = l && o ? `<div class="eq">Volume novo: <b>${esc(codigoAvulso(l.Lote, o))}</b></div><div class="res"><em>${kg ? fmt(kg / 15) : '—'}</em> @</div><div class="rend">${kg ? fmt(kg, 1) + ' kg · ' : ''}100% do lote ${esc(l.Lote)}</div>` : '<div class="eq">Escolha o lote e de onde vem</div>';
+  };
+  const corpo = $('#folhaCorpo'); corpo.addEventListener('input', atual); corpo.addEventListener('change', atual); corpo.addEventListener('click', e => { if (e.target.closest('[data-chips]')) setTimeout(atual); });
+  atual();
+  $('#eaSalvar').onclick = () => {
+    limpaErros(); const l = lote(), o = valChip('eaOrig'), d = $('#eaData').value, kg = num($('#eaKg').value); let ok = true;
+    if (!l) { marcaErro('eaLote', 'Lote não encontrado. Confira o código.'); ok = false; }
+    if (!o) { aviso('Escolha de onde vem o cacau.', true); ok = false; }
+    if (!d || d > hojeISO()) { marcaErro('eaData', 'Informe a data (não pode ser no futuro).'); ok = false; }
+    if (kg == null || kg <= 0) { marcaErro('eaKg', 'Informe a quantidade em kg.'); ok = false; }
+    else if (kg > 6000) { marcaErro('eaKg', 'Quantidade muito alta: confira (em kg).'); ok = false; }
+    if (!ok) return;
+    const cod = codigoAvulso(l.Lote, o), obs = $('#eaObs').value.trim();
+    const v = { ID:'V-' + cod, Codigo:cod, DataEntrada:d, Origem:o, LoteOrigem:l.Lote, ProcessoID:null, Tipo:l.Tipo, Variedade:l.Variedade, Tamanho:null,
+      TipoClassificado:$('#eaCls').value, CandidatoDengo:'NÃO', BalancoMassa:'NÃO', Entrada:Math.round(kg / 15 * 100) / 100, Guardado:'NÃO', Obs:[ORIGENS_AVULSA[o].r + ' · ' + fmt(kg, 1) + ' kg', obs].filter(Boolean).join(' · ') };
+    salvar('tblVolumes', v, [], true);
+    salvar('tblComposicao', { ID:'C-' + cod + '-' + l.Lote, Volume:cod, Lote:l.Lote, Fracao:1, Obs:ORIGENS_AVULSA[o].r }, [], true);
+    aviso(`Volume ${cod} entrou no estoque: ${fmt(kg / 15)} @.`); Estado.tela = 'estoque'; abrirVolume(v.ID);
   };
 }
 
@@ -4969,7 +5213,7 @@ function telaQualidade(){
     ${candidatos.length ? `<h2 class="sec" style="margin-top:20px">Candidatos a DENGO <span style="color:var(--apagado)">${candidatos.length}</span></h2>
       <p class="nota">Enviar amostra ao CIC: o pH confirma ou não o DENGO.</p><div class="lista">${candidatos.map(v => linha(v.Codigo, `${fmt(Est.saldo(v, m))} @`, `data-vol="${esc(v.ID)}"`)).join('')}</div>` : ''}
     <h2 class="sec" style="margin-top:20px">Testes recentes</h2><p class="nota">Toque em um teste para gerar o relatório.</p>
-    ${recentes.length ? `<table class="tabela"><thead><tr><th>Volume</th><th>Data</th><th>IBF</th><th>ID</th><th>Classif.</th></tr></thead><tbody>
+    ${recentes.length && !largo() ? `<dl class="grade">${recentes.map(linhaTesteCorte).join('')}</dl>` : recentes.length ? `<table class="tabela"><thead><tr><th>Volume</th><th>Data</th><th>IBF</th><th>ID</th><th>Classif.</th></tr></thead><tbody>
       ${recentes.map(a => { const r = Analise.calc(a); return `<tr data-relcorte="${esc(a.ID)}" style="cursor:pointer"><td>${esc(a.Volume || a.Lote)}</td><td>${fmtData(a.DataAnalise)}</td><td>${fmt(r.IBF, 1)}</td><td>${fmt(r.ID, 1)}</td><td>${esc(a.Classificacao || '—')}</td></tr>`; }).join('')}</tbody></table>` : '<p class="nota">Nenhum teste registrado ainda.</p>'}`;
 }
 
@@ -5161,6 +5405,8 @@ const Ped = {
     const usados = DB.t('tblPedidos').map(p => String(p.PedidoID || '')).filter(c => c.startsWith(pref)).map(c => +c.slice(pref.length) || 0);
     return pref + String((usados.length ? Math.max(...usados) : 0) + 1).padStart(3, '0');
   },
+  revisoes: id => DB.t('tblPedidoRevisoes').filter(r => r.PedidoID === id).sort((a, b) => (num(a.Revisao) || 0) - (num(b.Revisao) || 0)),
+  versao(id){ const r = this.revisoes(id); return r.length ? Math.max(...r.map(x => num(x.Revisao) || 1)) : 1; },
   lotesTexto(id){ const cods = [...new Set(this.itens(id).filter(s => num(s.Quantidade) > 0).map(s => s.Volume))];
     return cods.length ? 'LOTES: ' + (cods.length > 1 ? cods.slice(0, -1).join(', ') + ' e ' + cods[cods.length - 1] : cods[0]) + '.' : ''; },
 };
@@ -5270,22 +5516,44 @@ function formAcerto(p){
 const corSituacao = s => s === 'FATURADO' ? 's-EMBALADO' : s === 'CANCELADO' ? 's-DESVIO' : 's-SECANDO';
 
 function formVenda(codigoInicial){ formPedido(codigoInicial); }
-function formPedido(codigoInicial){
-  let itens = [{ vol:codigoInicial || '', q:'', p:'' }];
+/* Pedido de venda: novo ou edição (2.12.0).
+   Na edição dá para trocar, tirar ou incluir volumes, corrigir quantidades, preços, cliente e dados.
+   Volume tirado: a saída fica na planilha com quantidade 0 e a observação (igual ao cancelamento).
+   Cada edição salva uma revisão em tblPedidoRevisoes e o formulário da NF passa a sair como versão 2, 3... */
+function formPedido(codigoInicial, pidEditar){
+  const P0 = pidEditar ? DB.t('tblPedidos').find(x => x.PedidoID === pidEditar) : null, editando = !!P0;
   const unid = () => valChip('pUnid') || 'ARROBA';
-  const abertos = () => Acerto.abertosDe($('#vCli') ? $('#vCli').value : '');
+  const txtN = (v, d) => v == null ? '' : String(Math.round(v * 10 ** d) / 10 ** d).replace('.', ',');
+  /* itens originais (edição): o que este pedido já tirou de cada volume volta a contar como saldo disponível */
+  const orig = editando ? Ped.itens(pidEditar).filter(s => num(s.Quantidade) > 0) : [];
+  const compDe = s => (DB.t('tblAcertoItens').find(i => i.SaidaID === s.ID && i.Tipo === 'COMPENSACAO') || {}).AcertoID || 'SEM';
+  const proprio = {}; orig.forEach(s => { proprio[s.Volume] = (proprio[s.Volume] || 0) + num(s.Quantidade); });
+  const compProprio = {}; orig.filter(s => s.TipoSaida === 'COMPENSAÇÃO').forEach(s => { const a = compDe(s); compProprio[a] = (compProprio[a] || 0) + num(s.Quantidade) * 15; });
+  let itens = editando
+    ? orig.map(s => s.TipoSaida === 'COMPENSAÇÃO' ? { sid:s.ID, vol:s.Volume, q:txtN(num(s.Quantidade) * 15, 2), p:'', comp:compDe(s) } : { sid:s.ID, vol:s.Volume, q:txtN(num(s.Quantidade), 4), p:txtN(num(s.PrecoArroba), 4), comp:'' })
+    : [{ vol:codigoInicial || '', q:'', p:'' }];
+  if (!itens.length) itens = [{ vol:'', q:'', p:'' }];
+  const vendavel = v => v.Guardado !== 'SIM' && v.BalancoMassa !== 'SIM';
+  const saldoP = (v, m) => Est.saldo(v, m) + (proprio[v.Codigo] || 0);
+  const devidoP = a => Acerto.devendoKg(a) + (compProprio[a.AcertoID] || 0);
+  const opVol = sel => { const m = Est.saidasPor();
+    const lista = DB.t('tblVolumes').filter(v => (vendavel(v) && saldoP(v, m) > 0.0001) || proprio[v.Codigo] || v.Codigo === sel).sort((a, b) => a.Codigo.localeCompare(b.Codigo));
+    return `<option value="">Escolha o volume</option>${lista.map(v => `<option value="${esc(v.Codigo)}" ${v.Codigo === sel ? 'selected' : ''}>${esc(v.Codigo)} — ${fmt(saldoP(v, m))} @ · ${esc(v.TipoClassificado || '')}</option>`).join('')}`; };
+  const abertos = () => { const cli = $('#vCli') ? $('#vCli').value : '';
+    const ab = Acerto.abertosDe(cli), extra = Object.keys(compProprio).map(id => DB.t('tblAcertos').find(a => a.AcertoID === id)).filter(a => a && a.Cliente === cli && !ab.includes(a));
+    return [...ab, ...extra]; };
   const linhaItem = (it, i) => it.comp ? `<div class="previa" data-item="${i}" data-comp="1" style="border-left:4px solid var(--amarelo)">
-      <div class="campo"><label>Compensação de pedido anterior</label><select data-f="comp">${abertos().map(a => `<option value="${esc(a.AcertoID)}" ${a.AcertoID === it.comp ? 'selected' : ''}>${esc(a.PedidoID)} · devendo ${fmt(Acerto.devendoKg(a), 1)} kg</option>`).join('') || '<option value="">Nenhuma compensação pendente</option>'}</select></div>
-      <div class="duas"><div class="campo"><label>Volume</label><select data-f="vol">${opcoesVolumes(it.vol, v => v.Guardado !== 'SIM')}</select></div>
+      <div class="campo"><label>Compensação de pedido anterior</label><select data-f="comp">${abertos().map(a => `<option value="${esc(a.AcertoID)}" ${a.AcertoID === it.comp ? 'selected' : ''}>${esc(a.PedidoID)} · devendo ${fmt(devidoP(a), 1)} kg</option>`).join('') || '<option value="">Nenhuma compensação pendente</option>'}</select></div>
+      <div class="duas"><div class="campo"><label>Volume</label><select data-f="vol">${opVol(it.vol)}</select></div>
       <div class="campo"><label>Quantidade (kg)</label><input type="text" inputmode="decimal" data-f="q" value="${esc(it.q)}" autocomplete="off"></div></div>
       <p class="ajuda" data-f="info"></p><button type="button" class="btn sec" data-rem="${i}" style="width:100%;margin-top:6px">Remover compensação</button></div>`
     : `<div class="previa" data-item="${i}">
-      <div class="campo"><label>Volume ${itens.length > 1 ? i + 1 : ''}</label><select data-f="vol">${opcoesVolumes(it.vol, v => v.Guardado !== 'SIM')}</select></div>
+      <div class="campo"><label>Volume ${itens.length > 1 ? i + 1 : ''}</label><select data-f="vol">${opVol(it.vol)}</select></div>
       <div class="duas"><div class="campo"><label>Quantidade (@)</label><input type="text" inputmode="decimal" data-f="q" value="${esc(it.q)}" autocomplete="off"></div>
       <div class="campo"><label data-f="plabel">Preço (${unid() === 'KG' ? 'R$/kg' : 'R$/@'})</label><input type="text" inputmode="decimal" data-f="p" value="${esc(it.p)}" autocomplete="off"></div></div>
       <p class="ajuda" data-f="info"></p>${itens.length > 1 ? `<button type="button" class="btn sec" data-rem="${i}" style="width:100%;margin-top:6px">Remover este volume</button>` : ''}</div>`;
   const ler = () => { document.querySelectorAll('[data-item]').forEach(d => { const i = +d.dataset.item, pf = d.querySelector('[data-f=p]'), cf = d.querySelector('[data-f=comp]');
-    itens[i] = { vol:d.querySelector('[data-f=vol]').value, q:d.querySelector('[data-f=q]').value, p:pf ? pf.value : '', comp:d.dataset.comp ? (cf && cf.value) || 'SEM' : '' }; }); };
+    itens[i] = { sid:itens[i] && itens[i].sid, vol:d.querySelector('[data-f=vol]').value, q:d.querySelector('[data-f=q]').value, p:pf ? pf.value : '', comp:d.dataset.comp ? (cf && cf.value) || 'SEM' : '' }; }); };
   const precoArroba = p => { const n = num(p); return n == null ? null : unid() === 'KG' ? n * 15 : n; };
   const desenhar = () => { $('#vItens').innerHTML = itens.map(linhaItem).join(''); atual(); };
   const atual = () => {
@@ -5294,31 +5562,35 @@ function formPedido(codigoInicial){
       const it = itens[+d.dataset.item], v = Est.porCodigo(it.vol), info = d.querySelector('[data-f=info]'), pl = d.querySelector('[data-f=plabel]');
       if (pl) pl.textContent = `Preço (${unid() === 'KG' ? 'R$/kg' : 'R$/@'})`;
       if (!v) { info.textContent = ''; return; }
-      const s = Est.saldo(v, m);
+      const s = saldoP(v, m);
       if (it.comp) { const kg = num(it.q) || 0; tc += kg; info.innerHTML = `Saldo ${pesoTxt(s)} · ${esc(v.TipoClassificado || '')}${kg ? ` · ${fmt(kg / 15)} @ · fica ${pesoTxt(s - kg / 15)}` : ''} · sem valor na nota`; return; }
       const q = num(it.q) || 0, pa = precoArroba(it.p) || 0; tq += q; tv += q * pa;
-      info.innerHTML = `Saldo ${pesoTxt(s)} · ${esc(v.TipoClassificado || '')}${q ? ` · fica ${pesoTxt(s - q)}` : ''}${pa ? ` · R$ ${fmt(pa)}/@ = R$ ${fmt(pa / 15)}/kg` : ''}${Est.laudoValido(v) === 'NÃO' ? ' · <b style="color:var(--perigo)">sem laudo CIC válido</b>' : ''}`;
+      info.innerHTML = `Saldo ${pesoTxt(s)} · ${esc(v.TipoClassificado || '')}${q ? ` · fica ${pesoTxt(s - q)}` : ''}${pa ? ` · R$ ${fmt(pa)}/@ = R$ ${fmt(pa / 15)}/kg` : ''}${Est.laudoValido(v) === 'NÃO' ? ' · <b style="color:var(--perigo)">sem laudo CIC válido</b>' : ''}${!vendavel(v) ? ` · <b style="color:var(--perigo)">${v.BalancoMassa === 'SIM' ? 'separado para balanço de massa' : 'guardado'}</b>` : ''}`;
     });
     $('#vTot').innerHTML = `<div class="eq">Total do pedido</div><div class="res"><em>${fmt(tq)}</em> @ · ${fmt(tq * 15, 1)} kg</div><div class="rend">R$ ${fmt(tv)}${tq ? ` · média R$ ${fmt(tv / (tq * 15))}/kg` : ''}</div>${tc ? `<div class="rend">+ compensação: ${fmt(tc, 1)} kg (${fmt(tc / 15)} @), sem valor</div>` : ''}`;
     const ab = abertos(); $('#vComp').hidden = !ab.length;
-    if (ab.length) $('#vComp').textContent = `+ Compensação pendente deste cliente (${fmt(ab.reduce((a, x) => a + Acerto.devendoKg(x), 0), 1)} kg)`;
+    if (ab.length) $('#vComp').textContent = `+ Compensação pendente deste cliente (${fmt(ab.reduce((a, x) => a + devidoP(x), 0), 1)} kg)`;
   };
-  const cli = clientesAtivos();
-  abrirFolha('Novo pedido de venda', `
-    <div class="duas"><div class="campo"><label for="vData">Data do pedido</label><input type="date" id="vData" value="${hojeISO()}"></div>
-      <div class="campo"><label for="vSacos">Volumes (sacos)</label><input type="text" inputmode="numeric" id="vSacos" autocomplete="off"></div></div>
-    <div class="campo"><label for="vCli">Cliente</label><select id="vCli"><option value="">Escolha o cliente</option>${cli.map(c => `<option>${esc(c)}</option>`).join('')}</select>
+  const cli = clientesAtivos(); if (editando && P0.Cliente && !cli.includes(P0.Cliente)) cli.unshift(P0.Cliente);
+  const sit0 = editando ? Ped.situacao(P0) : '', ac0 = editando ? Acerto.doPedido(pidEditar) : null;
+  abrirFolha(editando ? `Editar pedido ${pidEditar}` : 'Novo pedido de venda', `
+    ${editando ? `<div class="previa"><b>${esc(pidEditar)}</b> · versão ${Ped.versao(pidEditar)} → <b>versão ${Ped.versao(pidEditar) + 1}</b> ao salvar
+      ${sit0 === 'FATURADO' ? `<p style="color:var(--alerta);font-weight:700">A NF ${esc(P0.NotaFiscal || '')} já foi emitida. Se mudar volume, quantidade ou preço, combine com o escritório a correção da nota.</p>` : ''}
+      ${ac0 ? '<p style="color:var(--alerta);font-weight:700">Este pedido tem acerto de peso. Depois de editar, abra “Corrigir acerto de peso” para refazer a divisão por volume.</p>' : ''}</div>` : ''}
+    <div class="duas"><div class="campo"><label for="vData">Data do pedido</label><input type="date" id="vData" value="${esc(editando ? P0.DataPedido || hojeISO() : hojeISO())}"></div>
+      <div class="campo"><label for="vSacos">Volumes (sacos)</label><input type="text" inputmode="numeric" id="vSacos" value="${editando && P0.QtdSacos != null ? esc(P0.QtdSacos) : ''}" autocomplete="off"></div></div>
+    <div class="campo"><label for="vCli">Cliente</label><select id="vCli"><option value="">Escolha o cliente</option>${cli.map(c => `<option ${editando && c === P0.Cliente ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
       <div class="ajuda">Não está na lista? <button type="button" id="vNovoCli" style="color:var(--laranja);font-weight:800;text-decoration:underline">Cadastrar cliente</button></div></div>
     <div class="campo"><span class="rotulo">Preço informado em</span>${chips('pUnid', [{v:'ARROBA',r:'R$ por @'},{v:'KG',r:'R$ por kg'}], 'ARROBA')}</div>
     <div id="vItens"></div>
     <button type="button" class="btn sec" id="vMais" style="width:100%;margin-bottom:10px">+ Outro volume neste pedido</button>
     <button type="button" class="btn sec" id="vComp" hidden style="width:100%;margin-bottom:16px;border-color:var(--amarelo)">+ Compensação</button>
     <div class="conta" id="vTot" aria-live="polite"></div>
-    <div class="campo"><span class="rotulo">Emitente</span>${chips('pEmit', ['MATRIZ','FILIAL'], 'MATRIZ')}</div>
-    <div class="campo"><label for="vProd">Produto (descrição na NF)</label><input type="text" id="vProd" value="${PRODUTO_PADRAO}" autocomplete="off"></div>
-    <div class="campo"><label for="vAdic">Texto extra em "Dados adicionais"</label><textarea id="vAdic" placeholder="A lista de lotes já entra sozinha"></textarea></div>
-    <p class="nota">Transporte, tributação, finalidade e outros assuntos podem ser preenchidos depois, no pedido, antes de mandar o formulário.</p>`,
-    `<button class="btn prim" id="vSalvar">Registrar pedido</button>`);
+    <div class="campo"><span class="rotulo">Emitente</span>${chips('pEmit', ['MATRIZ','FILIAL'], editando ? P0.Emitente || 'MATRIZ' : 'MATRIZ')}</div>
+    <div class="campo"><label for="vProd">Produto (descrição na NF)</label><input type="text" id="vProd" value="${esc(editando ? P0.Produto || PRODUTO_PADRAO : PRODUTO_PADRAO)}" autocomplete="off"></div>
+    <div class="campo"><label for="vAdic">Texto extra em "Dados adicionais"</label><textarea id="vAdic" placeholder="A lista de lotes já entra sozinha">${editando ? esc(P0.DadosAdicionais || '') : ''}</textarea></div>
+    ${editando ? '<p class="nota">Transporte, tributação e finalidade continuam em “Transporte e dados”.</p>' : '<p class="nota">Transporte, tributação, finalidade e outros assuntos podem ser preenchidos depois, no pedido, antes de mandar o formulário.</p>'}`,
+    `<button class="btn prim" id="vSalvar">${editando ? 'Salvar alterações' : 'Registrar pedido'}</button>`);
   desenhar();
   const corpo = $('#folhaCorpo');
   corpo.addEventListener('input', atual); corpo.addEventListener('change', atual);
@@ -5326,14 +5598,15 @@ function formPedido(codigoInicial){
     if (e.target.closest('[data-chips="pUnid"]')) setTimeout(atual);
     if (e.target.id === 'vMais') { ler(); const ult = itens.filter(x => !x.comp).pop(); itens.push({ vol:'', q:'', p:ult ? ult.p : '', comp:'' }); desenhar(); }
     if (e.target.id === 'vComp') { ler(); itens.push({ vol:'', q:'', p:'', comp:(abertos()[0] || {}).AcertoID || 'SEM' }); desenhar(); }
-    const r = e.target.closest('[data-rem]'); if (r) { ler(); itens.splice(+r.dataset.rem, 1); desenhar(); }
-    if (e.target.id === 'vNovoCli') formCliente(null, () => formPedido(codigoInicial));
+    const r = e.target.closest('[data-rem]'); if (r) { ler(); itens.splice(+r.dataset.rem, 1); if (!itens.length) itens.push({ vol:'', q:'', p:'' }); desenhar(); }
+    if (e.target.id === 'vNovoCli') formCliente(null, () => formPedido(codigoInicial, pidEditar));
   });
   $('#vSalvar').onclick = async () => {
     limpaErros(); ler();
     const d = $('#vData').value, cliente = $('#vCli').value, sacosTxt = $('#vSacos').value.trim();
     let ok = true; const m = Est.saidasPor(), usado = {};
     if (!d || d > hojeISO()) { marcaErro('vData', 'Informe a data (não pode ser no futuro).'); ok = false; }
+    if (editando && P0.DataEmissaoNF && d > P0.DataEmissaoNF) { marcaErro('vData', `Não pode ser depois da emissão da NF (${fmtData(P0.DataEmissaoNF)}).`); ok = false; }
     if (!cliente) { marcaErro('vCli', 'Escolha o cliente.'); ok = false; }
     if (sacosTxt && !/^\d+$/.test(sacosTxt)) { marcaErro('vSacos', 'Número inteiro de sacos.'); ok = false; }
     const semLaudo = [], compUsado = {};
@@ -5346,19 +5619,21 @@ function formPedido(codigoInicial){
         if (!v) return err('[data-f=vol]', 'Escolha o volume.');
         usado[v.Codigo] = (usado[v.Codigo] || 0) + (q || 0) / 15;
         if (q == null || q <= 0) err('[data-f=q]', 'Informe a quantidade em kg.');
-        else if (usado[v.Codigo] > Est.saldo(v, m) + 0.005) err('[data-f=q]', `Maior que o saldo (${fmt(Est.saldo(v, m) * 15, 1)} kg).`);
-        else if (a) { compUsado[a.AcertoID] = (compUsado[a.AcertoID] || 0) + q; if (compUsado[a.AcertoID] > Acerto.devendoKg(a) + 0.5) err('[data-f=q]', `Maior que o devido (${fmt(Acerto.devendoKg(a), 1)} kg).`); }
+        else if (usado[v.Codigo] > saldoP(v, m) + 0.005) err('[data-f=q]', `Maior que o saldo (${fmt(saldoP(v, m) * 15, 1)} kg).`);
+        else if (a) { compUsado[a.AcertoID] = (compUsado[a.AcertoID] || 0) + q; if (compUsado[a.AcertoID] > devidoP(a) + 0.5) err('[data-f=q]', `Maior que o devido (${fmt(devidoP(a), 1)} kg).`); }
         return;
       }
       if (!v) return err('[data-f=vol]', 'Escolha o volume.');
+      if (!vendavel(v) && !proprio[v.Codigo]) err('[data-f=vol]', v.BalancoMassa === 'SIM' ? 'Volume separado para balanço de massa: não vai para pedido.' : 'Volume guardado: libere para venda antes.');
       usado[v.Codigo] = (usado[v.Codigo] || 0) + (q || 0);
       if (q == null || q <= 0) err('[data-f=q]', 'Informe a quantidade.');
-      else if (usado[v.Codigo] > Est.saldo(v, m) + 0.005) err('[data-f=q]', `Maior que o saldo (${fmt(Est.saldo(v, m))} @).`);
+      else if (usado[v.Codigo] > saldoP(v, m) + 0.005) err('[data-f=q]', `Maior que o saldo (${fmt(saldoP(v, m))} @).`);
       if (p == null || p <= 0) err('[data-f=p]', 'Informe o preço.');
       if (Est.laudoValido(v) === 'NÃO') semLaudo.push(v.Codigo);
     });
     if (!ok) return;
     if (semLaudo.length && !(await confirmar('Vender sem laudo válido?', `${semLaudo.join(', ')} é DENGO/IG e não tem laudo CIC válido.`, 'Continuar'))) return;
+    if (editando) return salvarEdicaoPedido(P0, itens, { d, cliente, sacosTxt, precoArroba, emit:valChip('pEmit'), prod:$('#vProd').value.trim() || PRODUTO_PADRAO, adic:$('#vAdic').value.trim() || null });
     const pid = Ped.proximo(d);
     salvar('tblPedidos', { ID:pid, PedidoID:pid, DataPedido:d, Cliente:cliente, Emitente:valChip('pEmit'), NaturezaOperacao:'VENDA',
       Produto:$('#vProd').value.trim() || PRODUTO_PADRAO, QtdSacos:sacosTxt ? +sacosTxt : null, Tributacao:null, Finalidade:null,
@@ -5375,6 +5650,60 @@ function formPedido(codigoInicial){
     aviso(`Pedido ${pid} registrado.`);
     abrirPedido(pid);
   };
+}
+
+/* Grava a edição: compara item a item com o que estava salvo e monta o resumo da revisão. */
+async function salvarEdicaoPedido(P0, itens, f){
+  const pid = P0.PedidoID, rev = Ped.versao(pid) + 1, mud = [];
+  const orig = Ped.itens(pid).filter(s => num(s.Quantidade) > 0), r2 = v => Math.round(v * 100) / 100, r4 = v => Math.round(v * 10000) / 10000;
+  /* dados do pedido */
+  const novoP = { ...P0, DataPedido:f.d, Cliente:f.cliente, Emitente:f.emit, Produto:f.prod, QtdSacos:f.sacosTxt ? +f.sacosTxt : null, DadosAdicionais:f.adic };
+  const rot = { DataPedido:'data', Cliente:'cliente', Emitente:'emitente', Produto:'produto', QtdSacos:'sacos', DadosAdicionais:'dados adicionais' };
+  const altP = Object.keys(rot).filter(k => String(novoP[k] ?? '') !== String(P0[k] ?? ''));
+  altP.forEach(k => mud.push(`${rot[k]}: ${k === 'DataPedido' ? fmtData(P0[k]) : P0[k] ?? '—'} → ${k === 'DataPedido' ? fmtData(novoP[k]) : novoP[k] ?? '—'}`));
+  /* itens */
+  const plano = [];
+  itens.forEach(it => {
+    const comp = !!it.comp, q = comp ? r4(num(it.q) / 15) : r2(num(it.q)), pa = comp ? 0 : r4(f.precoArroba(it.p)), s = it.sid ? orig.find(x => x.ID === it.sid) : null;
+    if (!s) { plano.push({ tipo:'novo', it, q, pa, comp }); mud.push(`incluído ${it.vol}: ${comp ? fmt(num(it.q), 1) + ' kg (compensação)' : fmt(q) + ' @ × R$ ' + fmt(pa) + '/@'}`); return; }
+    const ch = [];
+    if (s.Volume !== it.vol) ch.push(`volume ${s.Volume} → ${it.vol}`);
+    if (Math.abs(num(s.Quantidade) - q) > 0.00005) ch.push(comp ? `${fmt(num(s.Quantidade) * 15, 1)} → ${fmt(num(it.q), 1)} kg` : `${fmt(num(s.Quantidade))} → ${fmt(q)} @`);
+    if (!comp && Math.abs((num(s.PrecoArroba) || 0) - pa) > 0.00005) ch.push(`R$ ${fmt(num(s.PrecoArroba))} → R$ ${fmt(pa)}/@`);
+    if (ch.length) mud.push(`${s.Volume}: ${ch.join(', ')}`);
+    plano.push({ tipo:'alt', s, it, q, pa, comp, mudou:ch.length > 0 });
+  });
+  const ficam = new Set(itens.map(it => it.sid).filter(Boolean));
+  const tirados = orig.filter(s => !ficam.has(s.ID));
+  tirados.forEach(s => mud.push(`tirado ${s.Volume} (${s.TipoSaida === 'COMPENSAÇÃO' ? fmt(num(s.Quantidade) * 15, 1) + ' kg de compensação' : fmt(num(s.Quantidade)) + ' @'})`));
+  if (!mud.length) { aviso('Nada mudou no pedido.'); return abrirPedido(pid); }
+  if (!(await confirmar(`Salvar versão ${rev}?`, mud.join(' · '), 'Salvar'))) return;
+  /* grava */
+  if (altP.length) salvar('tblPedidos', novoP, altP, false);
+  plano.forEach(x => {
+    if (x.tipo === 'novo') {
+      const sid = uuid();
+      if (!x.comp) return salvar('tblSaidas', { ID:sid, Data:f.d, Volume:x.it.vol, TipoSaida:'VENDA', Quantidade:x.q, ProcessoID:null, PedidoID:pid, Cliente:f.cliente, PrecoArroba:x.pa, Obs:`Incluído na versão ${rev}` }, [], true);
+      const a = DB.t('tblAcertos').find(y => y.AcertoID === x.it.comp);
+      salvar('tblSaidas', { ID:sid, Data:f.d, Volume:x.it.vol, TipoSaida:'COMPENSAÇÃO', Quantidade:x.q, ProcessoID:null, PedidoID:pid, Cliente:f.cliente, PrecoArroba:0, Obs:`Compensação do ${a.PedidoID}` }, [], true);
+      return salvar('tblAcertoItens', { ID:uuid(), AcertoID:a.AcertoID, PedidoID:pid, Volume:x.it.vol, Tipo:'COMPENSACAO', Kg:num(x.it.q), SaidaID:sid, Obs:`Compensação do ${a.PedidoID}` }, [], true);
+    }
+    const s = x.s, ns = { ...s, Volume:x.it.vol, Quantidade:x.q, PrecoArroba:x.pa, Data:f.d, Cliente:f.cliente };
+    const ch = ['Volume', 'Quantidade', 'PrecoArroba', 'Data', 'Cliente'].filter(k => String(ns[k] ?? '') !== String(s[k] ?? ''));
+    if (x.mudou) { ns.Obs = `Alterado na versão ${rev}` + (s.Obs && !/^Alterado na versão|^Incluído na versão/.test(s.Obs) ? ' · ' + s.Obs : ''); ch.push('Obs'); }
+    if (ch.length) salvar('tblSaidas', ns, ch, false);
+    if (x.comp) { const ai = DB.t('tblAcertoItens').find(i => i.SaidaID === s.ID);
+      if (ai) { const na = { ...ai, AcertoID:x.it.comp, Volume:x.it.vol, Kg:num(x.it.q) }; const cha = ['AcertoID', 'Volume', 'Kg'].filter(k => String(na[k] ?? '') !== String(ai[k] ?? '')); if (cha.length) salvar('tblAcertoItens', na, cha, false); } }
+  });
+  tirados.forEach(s => {
+    salvar('tblSaidas', { ...s, Quantidade:0, Obs:`Tirado na versão ${rev} (eram ${fmt(num(s.Quantidade))} @)` }, ['Quantidade', 'Obs'], false);
+    const ai = DB.t('tblAcertoItens').find(i => i.SaidaID === s.ID); if (ai) salvar('tblAcertoItens', { ...ai, Kg:0, Obs:`Tirado na versão ${rev}` }, ['Kg', 'Obs'], false);
+  });
+  salvar('tblPedidoRevisoes', { ID:uuid(), PedidoID:pid, Revisao:rev, DataHora:agoraISO(), Usuario:Auth.usuario() || Cfg.get().aparelho || '', Alteracoes:mud.join('; ').slice(0, 1500) }, [], true);
+  aviso(`Pedido ${pid} salvo (versão ${rev}).`);
+  abrirPedido(pid);
+  const pAtual = DB.t('tblPedidos').find(x => x.PedidoID === pid);
+  if (pAtual && await confirmar('Gerar o formulário da NF atualizado?', `Sai como versão ${rev} do pedido ${pid}.`, 'Gerar PDF')) pdfPedido(pAtual);
 }
 
 function listaPedidos(){
@@ -5396,12 +5725,12 @@ function abrirPedido(pid){
   const ac = Acerto.doPedido(pid), G = { passo:[], atalhos:[], mais:[] };
   if (!bloqueado) {
     if (sit === 'AGUARDANDO NF') { G.passo.push(['nf', 'Registrar nota emitida']); G.atalhos.push(['pdf', 'Formulário da NF', 'relatorio'], ['dados', 'Transporte e dados', 'caminhao']);
-      G.mais.push(['cancelar', 'Cancelar pedido', 'As saídas são zeradas e o saldo volta para os volumes', true]); }
+      G.mais.push(['editar', 'Editar pedido', 'Trocar, tirar ou incluir volumes; corrigir quantidade, preço, cliente e data'], ['cancelar', 'Cancelar pedido', 'As saídas são zeradas e o saldo volta para os volumes', true]); }
     if (sit === 'FATURADO') {
       if (!ac) G.passo.push(['acerto', 'Registrar peso do comprador']);
       else if (Acerto.situacao(ac) === 'AGUARDANDO NF COMPLEMENTAR') G.passo.push(['acerto', 'Registrar nota complementar']);
       G.atalhos.push(['pdf', 'Formulário da NF', 'relatorio']);
-      G.mais.push(['nf', 'Corrigir número ou data da NF']);
+      G.mais.push(['editar', 'Editar pedido', 'Volumes, quantidades, preços e dados (a NF já foi emitida)'], ['nf', 'Corrigir número ou data da NF'], ['dados', 'Transporte e dados']);
       if (ac) G.mais.push(['acerto', 'Corrigir acerto de peso']);
     }
   }
@@ -5430,6 +5759,7 @@ function abrirPedido(pid){
     <dl class="grade">
       <div><dt>Cliente</dt><dd>${esc(p.Cliente || '—')}</dd></div>
       <div><dt>Data do pedido</dt><dd>${fmtData(p.DataPedido)}</dd></div>
+      ${Ped.versao(pid) > 1 ? `<div><dt>Versão</dt><dd>${Ped.versao(pid)}</dd></div>` : ''}
       <div><dt>Total</dt><dd>${fmt(t.arr)} @ · ${fmt(t.kg, 1)} kg</dd></div>
       ${t.compKg ? `<div><dt>Dos quais compensação</dt><dd>${fmt(t.compKg, 1)} kg (sem valor)</dd></div>` : ''}
       <div><dt>Valor</dt><dd>R$ ${fmt(t.val)}${t.porKg ? ` · R$ ${fmt(t.porKg)}/kg` : ''}</dd></div>
@@ -5439,6 +5769,7 @@ function abrirPedido(pid){
         ? `<div><dt>${esc(s.Volume)} <small>· ${esc(s.Obs || 'Compensação')}</small></dt><dd>${fmt(num(s.Quantidade) * 15, 1)} kg</dd></div>`
         : `<div><dt>${esc(s.Volume)}</dt><dd>${fmt(num(s.Quantidade))} @ × R$ ${fmt(num(s.PrecoArroba))}/@</dd></div>`).join('')}
       ${secAcerto}
+      ${(() => { const rv = Ped.revisoes(pid); return rv.length ? `<h3>Revisões</h3>${rv.map(r => `<div style="display:block"><dt><b>Versão ${num(r.Revisao)}</b> · ${r.DataHora ? new Date(r.DataHora).toLocaleString('pt-BR', { day:'2-digit', month:'2-digit', year:'2-digit', hour:'2-digit', minute:'2-digit' }) : ''}${r.Usuario ? ' · ' + esc(r.Usuario) : ''}</dt><dd style="text-align:left;font-weight:400;margin-top:2px;font-size:13px">${esc(r.Alteracoes || '')}</dd></div>`).join('')}` : ''; })()}
       <h3>Transporte</h3>
       <div><dt>Motorista</dt><dd>${esc(p.MotoristaNome || '—')}${p.MotoristaCPF ? ' · ' + esc(p.MotoristaCPF) : ''}</dd></div>
       <div><dt>Veículo · placa</dt><dd>${esc(p.Veiculo || '—')}${p.Placa ? ' · ' + esc(p.Placa) : ''}</dd></div>
@@ -5451,6 +5782,7 @@ function abrirPedido(pid){
     else if (k === 'dados') formDadosPedido(p);
     else if (k === 'nf') formNF(p);
     else if (k === 'acerto') formAcerto(p);
+    else if (k === 'editar') formPedido(null, pid);
     else if (k === 'cancelar' && await confirmar('Cancelar o pedido?', 'As saídas do pedido são zeradas e o saldo volta para os volumes. O pedido fica registrado como cancelado.', 'Cancelar pedido')) {
       salvar('tblPedidos', { ...p, Cancelado:'SIM' }, ['Cancelado'], false);
       it.forEach(s => salvar('tblSaidas', { ...s, Quantidade:0, Obs:`Pedido ${pid} cancelado (eram ${fmt(num(s.Quantidade))} @)` }, ['Quantidade','Obs'], false));
@@ -5623,24 +5955,51 @@ const Docs = {
     $('#dgComp').onclick = () => this.compartilhar(d);
   },
 };
-let filtroDocs = 'TODOS';
+let filtroDocs = 'TODOS', gerarDocs = { tipo:'TesteCorte', alvo:'' };
+/* 2.12.0: a tela Documentos também gera: escolhe o tipo e o lote/volume/teste/pedido e o PDF sai dali mesmo.
+   Embaixo continua a lista do que já foi gerado neste aparelho (abrir e compartilhar). */
+const GERAR_DOC = {
+  TesteCorte:{ r:'Teste de corte', lista:() => DB.t('tblAnalises').slice().sort((a, b) => (b.DataAnalise || '').localeCompare(a.DataAnalise || '')).slice(0, 300)
+      .map(a => ({ k:a.ID, r:`${a.Volume || a.Lote || '—'} · ${fmtData(a.DataAnalise)} · ${a.Classificacao || ''}` })), gerar:k => formRelCorte(k) },
+  Relatorio:{ r:'Relatório do lote', lista:() => lotesDoc().map(l => ({ k:l.ID, r:`${l.Lote} · ${l.Variedade || ''} · ${Lote.status(l).toLowerCase()}` })), gerar:k => pdfRelatorio(DB.get('tblLotes', k)) },
+  Etiqueta:{ r:'Etiqueta do lote', lista:() => lotesDoc().map(l => ({ k:l.ID, r:`${l.Lote} · ${l.Variedade || ''}` })), gerar:k => formEtiqueta(DB.get('tblLotes', k)) },
+  EtiquetaVol:{ r:'Etiqueta do volume', lista:() => { const m = Est.saidasPor(); return DB.t('tblVolumes').filter(v => Est.saldo(v, m) > 0.0001).sort((a, b) => a.Codigo.localeCompare(b.Codigo)).map(v => ({ k:v.ID, r:`${v.Codigo} · ${v.TipoClassificado || ''}` })); }, gerar:k => formEtiquetaVolume(DB.get('tblVolumes', k)) },
+  Pedido:{ r:'Pedido de venda (formulário da NF)', lista:() => DB.t('tblPedidos').filter(p => Ped.situacao(p) !== 'CANCELADO').sort((a, b) => String(b.PedidoID).localeCompare(String(a.PedidoID)))
+      .map(p => ({ k:p.PedidoID, r:`${p.PedidoID} · ${p.Cliente || ''} · ${Ped.situacao(p).toLowerCase()}` })), gerar:k => pdfPedido(DB.t('tblPedidos').find(p => p.PedidoID === k)) },
+};
+const lotesDoc = () => DB.t('tblLotes').filter(l => l.Lote && !semID(l) && Lote.status(l) !== 'CANCELADO').sort((a, b) => b.Lote.localeCompare(a.Lote));
 function telaDocs(){
   const todos = Docs.lista(), tipos = ['TODOS', ...TIPOS_DOC.map(t => t[1])];
   const lista = todos.filter(d => filtroDocs === 'TODOS' || d.tipo === filtroDocs);
-  const pend = Docs.pendentes().length, R = Arm.ler('docsPastas', null);
+  const pend = Docs.pendentes().length;
   const quando = iso => new Date(iso).toLocaleString('pt-BR', { day:'2-digit', month:'2-digit', year:'2-digit', hour:'2-digit', minute:'2-digit' });
+  const G = GERAR_DOC[gerarDocs.tipo] || GERAR_DOC.TesteCorte, alvos = G.lista();
   abrirFolha('Documentos', `
+    <div class="previa" style="margin-bottom:18px"><p style="font-weight:800;margin-bottom:8px">Gerar documento</p>
+      <div class="campo"><label for="gdTipo">Tipo</label><select id="gdTipo">${Object.entries(GERAR_DOC).map(([k, t]) => `<option value="${k}" ${k === gerarDocs.tipo ? 'selected' : ''}>${esc(t.r)}</option>`).join('')}</select></div>
+      <div class="campo" style="margin-bottom:10px"><label for="gdAlvo">${gerarDocs.tipo === 'TesteCorte' ? 'Teste (volume ou lote · data)' : gerarDocs.tipo === 'Pedido' ? 'Pedido' : gerarDocs.tipo === 'EtiquetaVol' ? 'Volume' : 'Lote'}</label>
+        <input type="text" id="gdAlvo" list="gdLista" value="${esc(gerarDocs.alvo)}" placeholder="Digite parte do código" autocomplete="off" autocapitalize="characters">
+        <datalist id="gdLista">${alvos.map(x => `<option value="${esc(x.r)}">`).join('')}</datalist></div>
+      <button class="btn prim" id="gdGerar" style="width:100%">Gerar</button></div>
+    <h2 class="sec">Já gerados neste aparelho</h2>
     ${chips('dTipo', tipos.map(t => ({ v:t, r:t === 'TODOS' ? 'Todos' : t })), filtroDocs)}
     ${pend ? `<p class="nota">${pend} documento(s) ainda não foram para o SharePoint. ${conectado() ? 'Eles vão sozinhos quando houver internet.' : 'Conecte a conta e a planilha em Ajustes.'}</p>` : ''}
     ${lista.length ? lista.map(d => `<div class="doc"><div class="t"><b>${esc(d.nome)}</b><small>${esc(d.tipo)} · ${quando(d.criadoEm)}${d.usuario ? ' · ' + esc(d.usuario) : ''} · ${d.nuvem === 'ENVIADO' ? 'no SharePoint ✓' : d.erro ? 'erro no envio: ' + esc(d.erro) : 'aguardando envio'}</small></div>
       <div class="bt"><button data-dabrir="${esc(d.id)}">Abrir</button><button data-dcomp="${esc(d.id)}">Enviar</button></div></div>`).join('')
-      : '<p class="nota">Nenhum documento gerado neste celular ainda. Etiquetas, relatórios e pedidos aparecem aqui ao serem gerados.</p>'}
-    <p class="nota" style="margin-top:14px">Os documentos gerados nos outros celulares ficam no SharePoint, pasta <b>${PASTA_DOCS}</b>, ao lado da planilha.</p>`,
+      : '<p class="nota">Nenhum documento gerado neste aparelho ainda.</p>'}
+    <p class="nota" style="margin-top:14px">Os documentos gerados nos outros aparelhos ficam no SharePoint, pasta <b>${PASTA_DOCS}</b>, ao lado da planilha.</p>`,
     `${pend && conectado() ? '<button class="btn sec" id="dReenviar">Enviar pendentes agora</button>' : ''}`);
   $('#folha').dataset.tela = 'docs';
+  $('#gdTipo').onchange = () => { gerarDocs = { tipo:$('#gdTipo').value, alvo:'' }; telaDocs(); setTimeout(() => { const i = $('#gdAlvo'); if (i) i.focus(); }, 50); };
+  $('#gdAlvo').oninput = () => { gerarDocs.alvo = $('#gdAlvo').value; };
+  $('#gdGerar').onclick = () => {
+    limpaErros(); const t = $('#gdAlvo').value.trim().toUpperCase(); if (!t) return marcaErro('gdAlvo', 'Escolha o que gerar.');
+    const ach = G.lista(), x = ach.find(y => y.r.toUpperCase() === t) || (ach.filter(y => y.r.toUpperCase().includes(t)).length === 1 ? ach.find(y => y.r.toUpperCase().includes(t)) : null);
+    if (!x) return marcaErro('gdAlvo', ach.some(y => y.r.toUpperCase().includes(t)) ? 'Mais de um encontrado: escolha um da lista.' : 'Não encontrado. Confira o código.');
+    G.gerar(x.k);
+  };
   $('#folhaCorpo').onclick = e => {
-    const ch = e.target.closest('[data-chips] button, [data-chips] [data-v]');
-    if (e.target.closest('[data-chips]')) { setTimeout(() => { filtroDocs = valChip('dTipo') || 'TODOS'; telaDocs(); }); return; }
+    if (e.target.closest('[data-chips="dTipo"]')) { setTimeout(() => { filtroDocs = valChip('dTipo') || 'TODOS'; telaDocs(); }); return; }
     const a = e.target.closest('[data-dabrir]'), c = e.target.closest('[data-dcomp]');
     const d = Docs.lista().find(x => x.id === (a ? a.dataset.dabrir : c ? c.dataset.dcomp : ''));
     if (d && a) Docs.abrir(d); else if (d && c) Docs.compartilhar(d);
@@ -5675,7 +6034,9 @@ async function pdfPedido(p){
   doc.addImage(LOGO_PNG, 'PNG', M, 12, 30, 30 * 300 / 532);
   doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.text('FORMULÁRIO PARA EMISSÃO DE NF - AGRICOLA CONDURU', W - M, 20, { align:'right' });
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5);
+  const ver = Ped.versao(p.PedidoID), ultRev = Ped.revisoes(p.PedidoID).slice(-1)[0];
   doc.text(`Pedido ${p.PedidoID} · ${dataLonga(p.DataPedido)} · Cliente: ${p.Cliente || ''}`, W - M, 26, { align:'right' });
+  if (ver > 1) { doc.setFont('helvetica', 'bold'); doc.text(`VERSÃO ${ver}${ultRev && ultRev.DataHora ? ' · revisado em ' + new Date(ultRev.DataHora).toLocaleDateString('pt-BR') : ''} — substitui as versões anteriores`, W - M, 31, { align:'right' }); doc.setFont('helvetica', 'normal'); }
   let y = 36; const c1 = 52, larg = W - 2 * M - c1;
   doc.setLineWidth(0.25);
   linhas.forEach(([k, v]) => {
@@ -5703,7 +6064,7 @@ async function pdfPedido(p){
   linhaTab(['TOTAL', '', '', fmt(t.arr), fmt(t.kg, 1), t.porKg ? fmt(t.porKg) : '', fmt(t.val)], true);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(100);
   doc.text(`Gerado pelo app Beneficiamento Conduru em ${new Date().toLocaleString('pt-BR')}. 1 @ = 15 kg.`, M, 290);
-  await compartilharPDF(doc, `Pedido_${nomeArquivo(p.PedidoID)}_${nomeArquivo(p.Cliente || '')}.pdf`);
+  await compartilharPDF(doc, `Pedido_${nomeArquivo(p.PedidoID)}${ver > 1 ? '_v' + ver : ''}_${nomeArquivo(p.Cliente || '')}.pdf`);
 }
 
 /* ---------- Etiqueta térmica 100×50 mm (dados do recebimento) ---------- */
@@ -5933,7 +6294,7 @@ async function pdfRelatorio(l, alvo, cliente){
   const y1 = secao('Identificação', [['Código do lote', l.Lote], ['Fazenda', f ? `${f.Nome} (${l.Fazenda})` : l.Fazenda], ['Tipo', l.Tipo], ['Variedade', l.Variedade || '—'], ['Mês do lote', fmtMes(Lote.mesRef(l))]], M, meia);
   const y2 = secao('Volumes e rendimento', [['Cacau mole', `${fmt(l.CacauMole)} cx`], ...(l.Tipo !== 'VB' ? [['Grau Brix', l.GrauBrix != null ? `${fmt(l.GrauBrix, 1)} °Brix` : '—']] : []), ['Esperado seco', `${fmt(Lote.esperado(l))} @`],
     ['Cacau seco', seco == null ? 'pendente' : `${fmt(seco)} @ (${fmt(Lote.secoKg(l), 1)} kg)`],
-    ['Pesagem', l.QtdSacos != null ? `${l.QtdSacos} × ${l.TamanhoSaco} kg + ${fmt(l.MochilaKg || 0, 1)} kg` : '—'], ['Rendimento', fmtPct(rend)]], M + meia + 10, meia);
+    ['Pesagem', l.QtdSacos != null ? `${l.QtdSacos} × ${kgSaco(l.TamanhoSaco)} kg + ${fmt(l.MochilaKg || 0, 1)} kg` : '—'], ['Rendimento', fmtPct(rend)]], M + meia + 10, meia);
   y = Math.max(y1, y2) + 5;
   const y3 = secao('Classificação', [['Status do processo', st], ['Tipo classificado', l.TipoClassificado || '—'], ['Apto à máquina', l.TipoClassificado === 'P/SELEÇÃO' ? 'SIM' : 'NÃO'],
     ['Secagem em secador', l.SecagemSecador || '—']], M, meia);
@@ -5969,7 +6330,7 @@ async function pdfRelatorio(l, alvo, cliente){
    Parte do TESTE, não do lote: a amostra pode ser um lote recém-embalado ou um volume
    (máquina, mistura, subdivisão) com vários lotes de origem. Do recebimento entra só o resumo
    de cada lote de origem (tabela de composição). Versão interna ou para o cliente. */
-const TIPO_AMOSTRA = { EMBALAGEM:'Lote recém-embalado', MAQUINA:'Passagem na máquina', MISTURA:'Mistura', SUBDIVISAO:'Subdivisão', ABERTURA:'Saldo de abertura' };
+const TIPO_AMOSTRA = { EMBALAGEM:'Lote recém-embalado', MAQUINA:'Passagem na máquina', MISTURA:'Mistura', SUBDIVISAO:'Subdivisão', ABERTURA:'Saldo de abertura', SECADOR:'Carga do secador', 'SALDO INICIAL':'Saldo inicial', 'RESTO DE AMOSTRA':'Resto de amostra' };
 const testesDoLote = lote => DB.t('tblAnalises').filter(a => a.Lote === lote || (a.Volume && (Est.porCodigo(a.Volume) || {}).LoteOrigem === lote)
   || (a.Volume && Est.composicao(a.Volume).some(c => c.Lote === lote))).sort((a, b) => (b.DataAnalise || '').localeCompare(a.DataAnalise || ''));
 const linhaTesteCorte = a => { const r = Analise.calc(a); return `<div data-relcorte="${esc(a.ID)}" style="cursor:pointer"><dt>${fmtData(a.DataAnalise)} · ${esc(a.Volume || a.Lote || '')} · ${a.Origem === 'CIC' ? 'CIC' : 'interno'}</dt><dd style="text-decoration:underline">IBF ${fmt(r.IBF, 1)} · ${esc(a.Classificacao || '—')}</dd></div>`; };
@@ -6137,6 +6498,7 @@ $('#tela').addEventListener('click', async e => {
   if (e.target.id === 'btnVenda') { formPedido(); return; }
   if (e.target.closest('#btnPedidos')) { listaPedidos(); return; }
   if (e.target.id === 'btnProcesso') { formProcesso(); return; }
+  if (e.target.closest('#btnEntrada')) { formEntradaAvulsa(); return; }
   if (e.target.id === 'cfgApagar') {
     const n = Fila.itens().length;
     if (await confirmar('Apagar dados do aparelho?', n ? `Atenção: ${n} alteração(ões) ainda não foram enviadas e serão perdidas.` : 'Os dados continuam na planilha e voltam na próxima sincronização.', 'Apagar')) {
