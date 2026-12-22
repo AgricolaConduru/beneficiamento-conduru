@@ -3020,7 +3020,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
        ENVIAR  -> recebe alterações (só os campos alterados) e grava na planilha
        BUSCAR  -> devolve as tabelas atualizadas (inclui o que foi editado no notebook)
    ===================================================================== */
-const VERSAO = '2.12.1';
+const VERSAO = '2.12.3';
 const PFX = 'cc2:';
 
 /* ---------- esquema: colunas que o app grava (fórmulas da planilha ficam de fora) ---------- */
@@ -3079,6 +3079,9 @@ const ESQUEMA = {
   /* 2.12.0 — Revisões do pedido de venda: cada edição vira uma linha (versão 2, 3...) com o resumo do que mudou */
   tblPedidoRevisoes: { chave:'ID', folha:'PedidoRevisoes', campos:['ID','PedidoID','Revisao','DataHora','Usuario','Alteracoes','CriadoEm','AlteradoEm'],
     datas:[], dh:['DataHora','CriadoEm','AlteradoEm'], nums:['Revisao'] },
+  /* 2.12.2 — Correção do peso de entrada de um volume (ex.: saída de máquina pesada errado): cada correção vira uma linha. Pesos em @ */
+  tblCorrecoesEntrada: { chave:'ID', folha:'CorrecoesEntrada', campos:['ID','Volume','DataHora','Usuario','PesoAnterior','PesoNovo','TamanhoSaco','QtdSacos','MochilaKg','Motivo','CriadoEm','AlteradoEm'],
+    datas:[], dh:['DataHora','CriadoEm','AlteradoEm'], nums:['PesoAnterior','PesoNovo','TamanhoSaco','QtdSacos','MochilaKg'] },
   tblAcertoItens: { chave:'ID', folha:'AcertoItens', campos:['ID','AcertoID','PedidoID','Volume','Tipo','Kg','SaidaID','Obs','CriadoEm','AlteradoEm'],
     datas:[], dh:['CriadoEm','AlteradoEm'], nums:['Kg'] },
 };
@@ -3496,6 +3499,7 @@ function aplicarDados(dados){
     if (nome === 'tblLevas') linhas = linhas.filter(s => s.LoteID && s.Leva != null);
     if (nome === 'tblLotesCancelados') linhas = linhas.filter(s => s.LoteID);
     if (nome === 'tblPedidoRevisoes') linhas = linhas.filter(s => s.PedidoID && s.Revisao != null);
+    if (nome === 'tblCorrecoesEntrada') linhas = linhas.filter(s => s.Volume && s.PesoNovo != null);
     if (nome === 'tblSecagemLocal') linhas = linhas.filter(s => s.Lote && s.Local);
     if (nome === 'tblUmidades') linhas = linhas.filter(s => s.Lote && s.Umidade != null);
     if (nome === 'tblCargasSecador') linhas = linhas.filter(s => s.CargaID);
@@ -4345,6 +4349,7 @@ function abrirLote(id){
     if (st === 'SECANDO' && l.Tipo !== 'VB') G.mais.push(['secagem', 'Corrigir início da secagem'], ['desfazSecagem', 'Desfazer início da secagem', 'Volta para fermentando']);
     if (st === 'AGUARDANDO PESAGEM') G.mais.push(['retirada', 'Corrigir data da retirada'], ['desfazRetirada', 'Desfazer retirada', 'Volta para secando']);
     if (st === 'EMBALADO') G.mais.push(['embalar', 'Corrigir pesagem']);
+    if (st === 'EMBALADO' && !Carga.doLote(l.Lote) && !String(l.ID).startsWith('MIG-')) G.mais.push(['desfazPesagem', 'Desfazer pesagem e embalamento', 'Lançado por engano: o lote volta para secando ou aguardando pesagem', true]);
     G.mais.push(['editar', 'Editar caixas, quebra e observação']);
     if (Lote.podeCorrigirCodigo(l)) G.mais.push(['corrigir', 'Corrigir fazenda, tipo ou colheita']);
   }
@@ -4416,6 +4421,7 @@ function abrirLote(id){
     else if (acao === 'secagem') formSecagem(l);
     else if (acao === 'embalar') formEmbalar(l);
     else if (acao === 'retirada') formRetirada(l);
+    else if (acao === 'desfazPesagem') formDesfazerPesagem(l);
     else if (acao === 'desfazSecagem') {
       if (await confirmar('Desfazer início da secagem?', `${l.Lote} volta para fermentando e a data de início da secagem (${fmtData(l.DataInicioSecagem)}) é apagada.`, 'Desfazer')) {
         salvar('tblLotes', { ...l, DataInicioSecagem:null, SecagemSecador:null }, ['DataInicioSecagem','SecagemSecador'], false);
@@ -4450,6 +4456,42 @@ function abrirLote(id){
         salvar('tblLotes', { ...l, Desvio: marcar ? 'SIM' : 'NÃO' }, ['Desvio'], false); aviso(marcar ? 'Lote marcado como desvio.' : 'Desvio desfeito.'); fecharFolha();
       }
     }
+  };
+}
+
+/* ----- Desfazer pesagem e embalamento (2.12.3) -----
+   Para pesagem lançada no lote errado. Apaga data de embalamento, saco, sacos e mochila do lote (e, se escolhido, a retirada).
+   A planilha não apaga linhas: o volume do lote fica com Entrada = 0 e Obs "PESAGEM DESFEITA ..."; ao pesar de novo, o mesmo volume volta a valer.
+   Bloqueado se o volume já teve saída/processamento/pedido, teste de corte ou laudo. */
+function formDesfazerPesagem(l){
+  const v = DB.t('tblVolumes').find(x => x.Origem === 'EMBALAGEM' && x.LoteOrigem === l.Lote);
+  const motivos = [];
+  if (v) {
+    const sai = DB.t('tblSaidas').filter(s => s.Volume === v.Codigo && (num(s.Quantidade) || 0) > 0);
+    if (sai.length) motivos.push(`o volume ${v.Codigo} já tem ${sai.length} saída(s) (processamento, venda ou pedido)`);
+    if (DB.t('tblLaudos').some(x => x.Volume === v.Codigo)) motivos.push(`o volume ${v.Codigo} tem laudo`);
+  }
+  if (testesDoLote(l.Lote).length) motivos.push('o lote já tem teste de corte');
+  if (motivos.length) return aviso(`Não dá para desfazer a pesagem de ${l.Lote}: ${motivos.join('; ')}. Use "Corrigir pesagem" ou desfaça antes esses lançamentos.`, true);
+  const kg = Lote.secoKg(l), antes = `${l.QtdSacos ?? '—'} × ${fmt(num(l.TamanhoSaco) || 0, num(l.TamanhoSaco) % 1 ? 1 : 0)} kg + ${fmt(num(l.MochilaKg) || 0, 1)} kg = ${kg == null ? '—' : fmt(kg / 15)} @`;
+  abrirFolha('Desfazer pesagem e embalamento', `
+    <div class="previa">${codigoHTML(l.Lote)}<p>Pesagem atual: ${antes}, em ${fmtData(l.DataEmbalamento)}.</p></div>
+    <p class="nota">Use quando a pesagem foi lançada no lote errado. A pesagem é apagada deste lote${v ? ` e o volume <b>${esc(v.Codigo)}</b> fica zerado (na planilha a linha continua, com a observação)` : ''}. Depois, lance o peso no lote certo.</p>
+    <div class="campo"><span class="rotulo">O lote volta para</span>${chips('dpVolta', [{v:'SECANDO',r:'Secando'},{v:'AGUARDANDO PESAGEM',r:'Aguardando pesagem'}], 'SECANDO')}
+      <div class="ajuda">Secando: apaga também a retirada da barcaça (${fmtData(l.DataFimSecagem)}). Se estiver secando, confira depois o local de secagem.</div></div>
+    <div class="campo"><label for="dpMot">Motivo</label><textarea id="dpMot" placeholder="Ex.: peso era do lote 1226LUVCF05"></textarea></div>`,
+    `<button class="btn prim" id="dpSalvar" style="background:var(--perigo)">Desfazer pesagem</button>`);
+  $('#dpSalvar').onclick = async () => {
+    limpaErros(); const mot = $('#dpMot').value.trim(), volta = valChip('dpVolta') || 'SECANDO';
+    if (!mot) return marcaErro('dpMot', 'Descreva o motivo.');
+    if (!(await confirmar('Desfazer a pesagem?', `${l.Lote} volta para ${volta === 'SECANDO' ? 'secando' : 'aguardando pesagem'}. A pesagem (${antes}) é apagada${v ? ` e o volume ${v.Codigo} fica com 0 @` : ''}.`, 'Desfazer'))) return;
+    const quem = Auth.usuario() || Cfg.get().aparelho || '', nota = `PESAGEM DESFEITA em ${fmtData(hojeISO())} por ${quem} (era ${antes}): ${mot}`;
+    const novo = { ...l, DataEmbalamento:null, TamanhoSaco:null, QtdSacos:null, MochilaKg:null, Obs:nota + (l.Obs ? ' · ' + l.Obs : '') };
+    const alt = ['DataEmbalamento','TamanhoSaco','QtdSacos','MochilaKg','Obs'];
+    if (volta === 'SECANDO') { novo.DataFimSecagem = null; alt.push('DataFimSecagem'); }
+    salvar('tblLotes', novo, alt, false);
+    if (v) salvar('tblVolumes', { ...v, Entrada:0, Obs:nota + (v.Obs ? ' · ' + v.Obs : '') }, ['Entrada', 'Obs'], false);
+    Estado.etapa = volta; aviso(`${l.Lote}: pesagem desfeita, voltou para ${volta === 'SECANDO' ? 'secando' : 'aguardando pesagem'}.`); fecharFolha();
   };
 }
 
@@ -4609,7 +4651,8 @@ function criarOuAtualizarVolumeDoLote(l){
   const arr = Math.round(Lote.seco(l) * 100) / 100;
   const vols = DB.t('tblVolumes');
   const v = vols.find(x => x.Origem === 'EMBALAGEM' && x.LoteOrigem === l.Lote);
-  if (v) { if (v.Entrada !== arr || v.DataEntrada !== l.DataEmbalamento) salvar('tblVolumes', { ...v, Entrada:arr, DataEntrada:l.DataEmbalamento }, ['Entrada','DataEntrada'], false); return; }
+  if (v) { const obs = /^PESAGEM DESFEITA/.test(v.Obs || '') ? null : v.Obs;   /* 2.12.3: volume zerado por "Desfazer pesagem" volta a valer */
+    if (v.Entrada !== arr || v.DataEntrada !== l.DataEmbalamento || obs !== v.Obs) salvar('tblVolumes', { ...v, Entrada:arr, DataEntrada:l.DataEmbalamento, Obs:obs }, ['Entrada','DataEntrada','Obs'], false); return; }
   const nv = { ID:'V-' + l.Lote, Codigo:l.Lote, DataEntrada:l.DataEmbalamento, Origem:'EMBALAGEM', LoteOrigem:l.Lote, ProcessoID:null, Tipo:l.Tipo, Variedade:l.Variedade,
     Tamanho:null, TipoClassificado:l.TipoClassificado || 'AGUARDANDO CLASSIFICAÇÃO', CandidatoDengo:'NÃO', BalancoMassa:'NÃO', Entrada:arr, Guardado:'NÃO', Obs:null };
   salvar('tblVolumes', nv, [], true);
@@ -4826,6 +4869,7 @@ function abrirVolume(id){
   if (saldo > 0.0001) GV.mais.push(['guardar', v.Guardado === 'SIM' ? 'Liberar para venda' : 'Guardar (não vender)', v.Guardado === 'SIM' ? 'Volta a aparecer como disponível' : 'Reserva o volume; ele deixa de aparecer como disponível'],
     ['balanco', v.BalancoMassa === 'SIM' ? 'Voltar para venda' : 'Separar para balanço de massa', v.BalancoMassa === 'SIM' ? 'Deixa de ser reserva de balanço de massa' : 'Não vendável: fica reservado para mistura (elevar IBF)'],
     ['perda', 'Registrar perda ou ajuste', 'Baixa parte do saldo sem venda', true]);
+  GV.mais.push(['corrigirEntrada', 'Corrigir peso de entrada', 'Pesagem lançada errada; fica registrado o peso anterior e o motivo']);
   const PV = painelAcoes('data-va', GV);
   abrirFolha('Volume', `
     <div class="det-topo"><span class="codigo grande"><span>${esc(v.Codigo)}</span></span><span class="selo s-EMBALADO">${esc(Est.disp(v, saldo))}</span></div>
@@ -4858,6 +4902,7 @@ function abrirVolume(id){
     else if (k === 'etiqueta') formEtiquetaVolume(v);
     else if (k === 'laudo') formLaudo(v);
     else if (k === 'perda') formPerda(v);
+    else if (k === 'corrigirEntrada') formCorrigirEntrada(v);
     else if (k === 'balanco') { const b = v.BalancoMassa === 'SIM' ? 'NÃO' : 'SIM'; salvar('tblVolumes', { ...v, BalancoMassa:b }, ['BalancoMassa'], false); aviso(b === 'SIM' ? `${v.Codigo} separado para balanço de massa.` : `${v.Codigo} voltou para venda.`); abrirVolume(v.ID); }
     else if (k === 'guardar') { const g = v.Guardado === 'SIM' ? 'NÃO' : 'SIM'; salvar('tblVolumes', { ...v, Guardado:g }, ['Guardado'], false); aviso(g === 'SIM' ? `${v.Codigo} guardado.` : `${v.Codigo} liberado para venda.`); fecharFolha(); }
   };
@@ -5015,6 +5060,57 @@ function formPerda(v){
   };
 }
 
+/* ---------- 2.12.2 — Corrigir o peso de entrada de um volume ----------
+   Para volume de máquina, mistura, subdivisão, entrada avulsa ou migração. Embalamento e secador se corrigem na pesagem do lote/carga.
+   Bloqueia volume com venda/pedido ativo. O peso novo não pode ser menor do que já saiu do volume. Se o processamento passar a gerar mais do que entrou, só avisa (2.12.3).
+   Cada correção grava uma linha em tblCorrecoesEntrada (aba CorrecoesEntrada). */
+function formCorrigirEntrada(v){
+  if (v.Origem === 'EMBALAGEM') return aviso(`O peso de ${v.Codigo} vem da pesagem do lote: abra o lote ${v.LoteOrigem || ''} → Mais ações → Corrigir pesagem.`, true);
+  if (v.Origem === 'SECADOR') return aviso(`O peso de ${v.Codigo} vem da pesagem da carga do secador: abra a carga → Mais ações → Corrigir pesagem.`, true);
+  const vendas = DB.t('tblSaidas').filter(s => s.Volume === v.Codigo && (s.TipoSaida === 'VENDA' || s.PedidoID) && (num(s.Quantidade) || 0) > 0);
+  if (vendas.length) return aviso(`${v.Codigo} já está em pedido de venda (${[...new Set(vendas.map(s => s.PedidoID || 'venda'))].join(', ')}). Não é possível corrigir o peso de entrada.`, true);
+  const ant = num(v.Entrada) || 0, saiu = Est.saidasPor()[v.Codigo] || 0;
+  const hist = DB.t('tblCorrecoesEntrada').filter(c => c.Volume === v.Codigo).sort((a, b) => String(b.DataHora).localeCompare(String(a.DataHora)));
+  abrirFolha('Corrigir peso de entrada', `
+    <div class="previa">${codigoHTML(v.Codigo)}<p>Entrada atual: <b>${fmt(ant)} @</b> (${fmt(ant * 15, 1)} kg)${saiu > 0.0001 ? ` · já saiu ${fmt(saiu)} @` : ''}</p></div>
+    ${campoSaco('ceSaco', 'ceSacoKg', v.Tipo === 'VB', null)}
+    <div class="duas">
+      <div class="campo"><label for="ceQtd">Sacos cheios</label><input type="text" inputmode="numeric" id="ceQtd" autocomplete="off"></div>
+      <div class="campo"><label for="ceMoc">Mochila (kg)</label><input type="text" inputmode="decimal" id="ceMoc" placeholder="0" autocomplete="off"></div>
+    </div>
+    <div class="conta" aria-live="polite"><div class="eq" id="ceEq">Informe sacos e mochila</div><div class="res" id="ceRes">— @</div></div>
+    <div class="campo"><label for="ceMot">Motivo da correção</label><textarea id="ceMot" placeholder="Obrigatório: ex.: pesagem da máquina lançada errada"></textarea></div>
+    ${hist.length ? `<h3>Correções anteriores</h3><dl class="grade">${hist.map(c => `<div><dt>${c.DataHora ? new Date(c.DataHora).toLocaleString('pt-BR', { dateStyle:'short', timeStyle:'short' }) : '—'} · ${esc(c.Usuario || '')}</dt><dd>${fmt(num(c.PesoAnterior))} → ${fmt(num(c.PesoNovo))} @</dd></div>`).join('')}</dl>` : ''}`,
+    `<button class="btn prim" id="ceSalvar">Salvar correção</button>`);
+  const ler = () => { const t = lerSaco('ceSaco', 'ceSacoKg'), qTxt = $('#ceQtd').value.trim(), q = /^\d+$/.test(qTxt) ? +qTxt : null, m = num($('#ceMoc').value) || 0;
+    return { t, q, m, qTxt, arr:t != null && q != null ? Math.round((t * q + m) / 15 * 100) / 100 : null }; };
+  const conta = () => { const r = ler(); $('#ceEq').textContent = r.arr == null ? 'Informe sacos e mochila' : `${r.q} × ${kgSaco(r.t)} kg + ${fmt(r.m, 1)} kg`; $('#ceRes').textContent = r.arr == null ? '— @' : `${fmt(r.arr)} @`; };
+  $('#folhaCorpo').addEventListener('input', conta); $('#folhaCorpo').addEventListener('click', () => setTimeout(conta, 0)); conta();
+  $('#ceSalvar').onclick = async () => {
+    limpaErros(); const r = ler(), mot = $('#ceMot').value.trim(); let ok = true;
+    if (!validaSaco('ceSacoKg')) ok = false;
+    if (r.q == null) { marcaErro('ceQtd', 'Informe um número inteiro de sacos (0 se houver só mochila).'); ok = false; }
+    if (r.t != null && (r.m < 0 || r.m >= r.t)) { marcaErro('ceMoc', `A mochila precisa ser menor que o saco de ${fmt(r.t, 1)} kg.`); ok = false; }
+    if (ok && !r.arr) { marcaErro('ceQtd', 'O peso não pode ser zero.'); ok = false; }
+    if (ok && Math.abs(r.arr - ant) < 0.005) { marcaErro('ceQtd', 'O peso informado é igual ao atual.'); ok = false; }
+    if (ok && r.arr < saiu - 0.005) { marcaErro('ceQtd', `Já saiu ${fmt(saiu)} @ deste volume: o peso de entrada não pode ser menor.`); ok = false; }
+    if (!mot) { marcaErro('ceMot', 'Descreva o motivo.'); ok = false; }
+    let avisoGanho = '';
+    if (ok && v.ProcessoID) {
+      const entrou = DB.t('tblSaidas').filter(s => s.ProcessoID === v.ProcessoID && s.TipoSaida === 'PROCESSAMENTO').reduce((a, s) => a + (num(s.Quantidade) || 0), 0);
+      const gerou = DB.t('tblVolumes').filter(x => x.ProcessoID === v.ProcessoID).reduce((a, x) => a + (x.ID === v.ID ? r.arr : (num(x.Entrada) || 0)), 0);
+      if (entrou > 0 && gerou > entrou + 0.01) avisoGanho = ` Atenção: o processamento ${v.ProcessoID} passa a gerar ${fmt(gerou)} @, mais do que entrou (${fmt(entrou)} @).`;
+    }
+    if (!ok) return;
+    if (!(await confirmar('Corrigir o peso de entrada?', `${v.Codigo}: de ${fmt(ant)} @ para ${fmt(r.arr)} @. O saldo passa a ser ${fmt(r.arr - saiu)} @.${avisoGanho}`, 'Corrigir'))) return;
+    const dh = agoraISO();
+    salvar('tblCorrecoesEntrada', { ID:uuid(), Volume:v.Codigo, DataHora:dh, Usuario:Auth.usuario() || Cfg.get().aparelho || '', PesoAnterior:ant, PesoNovo:r.arr,
+      TamanhoSaco:r.t, QtdSacos:r.q, MochilaKg:r.m, Motivo:mot }, [], true);
+    salvar('tblVolumes', { ...v, Entrada:r.arr }, ['Entrada'], false);
+    aviso(`${v.Codigo}: entrada corrigida para ${fmt(r.arr)} @.`); abrirVolume(v.ID);
+  };
+}
+
 /* ---------- processamento: máquina, mistura, subdivisão ---------- */
 function codigoBase(c){ return String(c).replace(/\s+(P|M|G|M&G)$/, '').replace(/\.\d+$/, ''); }
 /* Regra de mistura (21/11/2026): uma única variedade (sem MIX) continua varietal → CF + a variedade;
@@ -5093,7 +5189,7 @@ function formProcesso(codigoInicial){
     let gerou = 0; document.querySelectorAll('[data-sai]').forEach(d => { const s = st.sai[+d.dataset.sai], p = pesoSaida(s);
       d.querySelector('[data-f=peso]').textContent = p == null ? '' : `${s.qtd} × ${s.saco} kg + ${fmt(num(s.moc) || 0, 1)} kg = ${fmt(p)} @`; gerou += p || 0; });
     const perda = entrou - gerou;
-    $('#prBal').innerHTML = `<div class="eq">Entrou ${fmt(entrou)} @ · gerou ${fmt(gerou)} @</div><div class="res">${perda >= -0.005 ? `Perda <em>${fmt(perda)}</em> @` : `<em>Gerou mais do que entrou</em>`}</div><div class="rend">${entrou ? fmtPct(perda / entrou) + ' de perda (balanço de massa)' : ''}</div>`;
+    $('#prBal').innerHTML = `<div class="eq">Entrou ${fmt(entrou)} @ · gerou ${fmt(gerou)} @</div><div class="res">${perda >= -0.005 ? `Perda <em>${fmt(perda)}</em> @` : `Ganho <em>${fmt(-perda)}</em> @`}</div><div class="rend">${entrou ? (perda >= -0.005 ? fmtPct(perda / entrou) + ' de perda' : fmtPct(-perda / entrou) + ' de ganho — saiu mais do que entrou; pode salvar') + ' (balanço de massa)' : ''}</div>`;
     return { entrou, gerou, perda };
   };
   const corpo = $('#folhaCorpo');
@@ -5134,8 +5230,10 @@ function formProcesso(codigoInicial){
       sais.push({ ...s, p:Math.round((p || 0) * 100) / 100 }); });
     if (!ok) return;
     const entrou = ents.reduce((a, e) => a + e.q, 0), gerou = sais.reduce((a, s) => a + s.p, 0);
-    if (gerou > entrou + 0.01) return aviso('O que saiu pesa mais do que o que entrou. Confira as pesagens.', true);
-    if (!(await confirmar('Salvar processamento?', `Entram ${fmt(entrou)} @ de ${ents.length} volume(s) e saem ${fmt(gerou)} @ em ${sais.length} volume(s). Perda: ${fmt(entrou - gerou)} @.`, 'Salvar'))) return;
+    /* 2.12.3: ganho de peso (erro na pesagem inicial ou ganho de umidade) não impede salvar — só pede confirmação */
+    const ganho = gerou - entrou > 0.01;
+    if (!(await confirmar(ganho ? 'Saiu mais do que entrou. Salvar assim?' : 'Salvar processamento?', `Entram ${fmt(entrou)} @ de ${ents.length} volume(s) e saem ${fmt(gerou)} @ em ${sais.length} volume(s). `
+      + (ganho ? `Ganho: ${fmt(gerou - entrou)} @ (${fmtPct((gerou - entrou) / entrou)}). Confira as pesagens; se estiverem certas (ex.: ganho de umidade), pode salvar.` : `Perda: ${fmt(entrou - gerou)} @.`), 'Salvar'))) return;
     const pid = 'P-' + d.replace(/-/g, '') + '-' + uuid().slice(0, 4).toUpperCase();
     salvar('tblProcessos', { ID:pid, ProcessoID:pid, Data:d, TipoProcesso:st.tipo, Obs:$('#prObs').value.trim() || null }, [], true);
     ents.forEach(e => salvar('tblSaidas', { ID:uuid(), Data:d, Volume:e.v.Codigo, TipoSaida:'PROCESSAMENTO', Quantidade:e.q, ProcessoID:pid, Cliente:null, PrecoArroba:null, NotaFiscal:null, Obs:null }, [], true));
